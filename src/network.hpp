@@ -13,7 +13,8 @@ namespace host {
 // requests an ephemeral receive port (useful for local integration tests).
 class UdpTransport {
 public:
-    explicit UdpTransport(std::uint16_t listen_port = 9001, std::uint16_t target_port = 9000);
+    explicit UdpTransport(std::uint16_t listen_port = 9001, std::uint16_t target_port = 9000,
+                          bool fallback_to_dynamic_port = false);
     ~UdpTransport();
     UdpTransport(const UdpTransport&) = delete;
     UdpTransport& operator=(const UdpTransport&) = delete;

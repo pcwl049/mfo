@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.26)
-project(VRChatOscHost VERSION 0.2.0 LANGUAGES C CXX)
+project(VRChatOscHost VERSION 0.3.0 LANGUAGES C CXX)
 if(NOT WIN32 OR NOT MSVC)
   message(FATAL_ERROR "This host requires Windows and MSVC.")
 endif()
@@ -14,40 +14,48 @@ if(NOT nlohmann_json_FOUND)
   FetchContent_MakeAvailable(json)
 endif()
 
-set(MOKUFU_SOURCE_DIR "" CACHE PATH "Path to an existing Mokufu checkout")
-if(NOT MOKUFU_SOURCE_DIR)
-  message(FATAL_ERROR "Set MOKUFU_SOURCE_DIR to the Mokufu checkout (see README).")
-endif()
-set(MOKUFU_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(MOKUFU_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
-# Mokufu's standalone copy target assumes it is the top-level project.
-# EXCLUDE_FROM_ALL builds its library only. Stage assets for our executable below.
-block()
-  set(BUILD_TESTING OFF)
-  add_subdirectory("${MOKUFU_SOURCE_DIR}" mokufu-build EXCLUDE_FROM_ALL)
-endblock()
-
-add_library(host_core src/protocol.cpp src/runtime.cpp src/network.cpp src/moekoe_process.cpp)
+add_library(host_core src/protocol.cpp src/runtime.cpp src/network.cpp
+  src/backend.cpp src/host_options.cpp src/receiver_service.cpp src/receiver_mdns.cpp)
 target_include_directories(host_core PUBLIC src)
 target_compile_options(host_core PRIVATE /utf-8 /W4 /permissive-)
 target_compile_definitions(host_core PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-target_link_libraries(host_core PRIVATE nlohmann_json::nlohmann_json ws2_32 winhttp iphlpapi bcrypt)
+target_link_libraries(host_core PRIVATE nlohmann_json::nlohmann_json ws2_32 winhttp iphlpapi shell32 dnsapi)
 
-add_executable(vrchat-osc-host WIN32 src/main.cpp)
-target_compile_options(vrchat-osc-host PRIVATE /utf-8 /permissive-)
-target_compile_definitions(vrchat-osc-host PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-target_link_libraries(vrchat-osc-host PRIVATE host_core mokufu shell32)
-# Refresh editable sample manifests even when only a JSON file changed.
-add_custom_target(host_resources ALL
-  COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${PROJECT_SOURCE_DIR}/plugins" "$<TARGET_FILE_DIR:vrchat-osc-host>/plugins"
-  COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${PROJECT_SOURCE_DIR}/modules" "$<TARGET_FILE_DIR:vrchat-osc-host>/modules"
-  COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${MOKUFU_SOURCE_DIR}/themes" "$<TARGET_FILE_DIR:vrchat-osc-host>/themes"
-  COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${MOKUFU_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:vrchat-osc-host>/assets"
-  COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${MOKUFU_SOURCE_DIR}/third_party/licenses" "$<TARGET_FILE_DIR:vrchat-osc-host>/licenses"
-  VERBATIM)
-add_dependencies(vrchat-osc-host host_resources)
+option(HOST_BUILD_UI "Build the Mokufu desktop shell" ON)
+add_executable(vrchat-osc-backend src/backend_main.cpp)
+target_compile_options(vrchat-osc-backend PRIVATE /utf-8 /W4)
+target_link_libraries(vrchat-osc-backend PRIVATE host_core)
+
+# External manifests belong to the installation or the directory given by --modules.
+add_custom_target(host_module_dir ALL
+  COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:vrchat-osc-backend>/modules")
+add_dependencies(vrchat-osc-backend host_module_dir)
+if(HOST_BUILD_UI)
+  set(MOKUFU_SOURCE_DIR "" CACHE PATH "Path to an existing Mokufu checkout")
+  if(NOT MOKUFU_SOURCE_DIR)
+    message(FATAL_ERROR "Set MOKUFU_SOURCE_DIR to the Mokufu checkout (see README).")
+  endif()
+  set(MOKUFU_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(MOKUFU_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+  # Mokufu's standalone copy target assumes it is the top-level project.
+  # EXCLUDE_FROM_ALL builds its library only. Stage assets for our executable below.
+  block()
+    set(BUILD_TESTING OFF)
+    add_subdirectory("${MOKUFU_SOURCE_DIR}" mokufu-build EXCLUDE_FROM_ALL)
+  endblock()
+  add_executable(vrchat-osc-host WIN32 src/main.cpp)
+  target_compile_options(vrchat-osc-host PRIVATE /utf-8 /permissive-)
+  target_compile_definitions(vrchat-osc-host PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_link_libraries(vrchat-osc-host PRIVATE host_core mokufu shell32)
+  add_custom_target(host_ui_assets ALL
+    COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${MOKUFU_SOURCE_DIR}/themes" "$<TARGET_FILE_DIR:vrchat-osc-host>/themes"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${MOKUFU_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:vrchat-osc-host>/assets"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${MOKUFU_SOURCE_DIR}/third_party/licenses" "$<TARGET_FILE_DIR:vrchat-osc-host>/licenses"
+    VERBATIM)
+  add_dependencies(vrchat-osc-host host_module_dir host_ui_assets)
+endif()
 enable_testing()
-foreach(suite protocol runtime network incoming moekoe_process)
+foreach(suite protocol runtime network incoming receiver_service backend)
   add_executable(${suite}_test tests/${suite}_test.cpp)
   target_compile_options(${suite}_test PRIVATE /utf-8 /W4)
   target_link_libraries(${suite}_test PRIVATE host_core nlohmann_json::nlohmann_json)
@@ -56,14 +64,8 @@ endforeach()
 
 add_executable(host_flow_test tests/host_flow_test.cpp)
 target_link_libraries(host_flow_test PRIVATE host_core ws2_32)
-add_test(NAME host_flow COMMAND host_flow_test "${PROJECT_SOURCE_DIR}/modules")
-add_test(NAME desktop_smoke COMMAND vrchat-osc-host --smoke)
-find_package(Python3 QUIET COMPONENTS Interpreter)
-if(Python3_Interpreter_FOUND)
-  add_test(NAME moekoe_bridge COMMAND "${Python3_EXECUTABLE}" -B -X utf8 "${PROJECT_SOURCE_DIR}/tests/test_moekoe_bridge.py")
-  if(DEFINED ENV{MOEKOE_SOURCE})
-    add_test(NAME moekoe_host_e2e COMMAND "${Python3_EXECUTABLE}" -B -X utf8
-      "${PROJECT_SOURCE_DIR}/tests/moekoe_host_e2e.py" "$<TARGET_FILE:vrchat-osc-host>" "${PROJECT_SOURCE_DIR}/modules")
-    set_tests_properties(moekoe_host_e2e moekoe_bridge PROPERTIES ENVIRONMENT "MOEKOE_SOURCE=$ENV{MOEKOE_SOURCE}" TIMEOUT 60)
-  endif()
+add_test(NAME host_flow COMMAND host_flow_test)
+add_test(NAME backend_smoke COMMAND vrchat-osc-backend --smoke)
+if(HOST_BUILD_UI)
+  add_test(NAME desktop_smoke COMMAND vrchat-osc-host --smoke)
 endif()

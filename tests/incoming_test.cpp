@@ -22,7 +22,7 @@ void check(bool condition, const char* message) {
 void test() {
     auto change = encode("/avatar/change", std::string("avtr_fixture"));
     auto face = encode("/avatar/avatarfullfacetracking", true);
-    auto menu = encode("/avatar/parameters/Ktv/Protocol", int32_t{134});
+    auto menu = encode("/avatar/parameters/Counter", int32_t{134});
     auto scalar = incoming_messages(menu);
     check(scalar.size() == 1 && scalar[0].value == Value(int32_t{134}), "single scalar");
     auto rows = incoming_messages(bundle({change, bundle({FaceMux{}.packet(), face}), menu}));

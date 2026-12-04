@@ -1,0 +1,45 @@
+#pragma once
+#include "host_options.hpp"
+#include "network.hpp"
+#include "runtime.hpp"
+#include "receiver_service.hpp"
+#include <chrono>
+#include <future>
+
+namespace host {
+// A single owner serializes tick() and commands. Both the desktop shell and
+// the console use this session; no window or rendering context is required.
+class Backend {
+public:
+    explicit Backend(Options options);
+    ~Backend();
+    void tick();
+    void shutdown();
+    void query_endpoint(int port);
+    void retry_udp();
+
+    Runtime runtime;
+    QuerySnapshot query;
+    std::string avatar, socket_error, receiver_error, query_status = "尚未查询";
+    bool querying{};
+    uint16_t listen{}, target{};
+    uint64_t sent{}, received{};
+    uint16_t http_port() const;
+    std::string receiver_status() const;
+private:
+    using Clock = std::chrono::steady_clock;
+    Options options_;
+    std::unique_ptr<UdpTransport> udp_;
+    std::unique_ptr<ReceiverService> receiver_;
+    std::future<QuerySnapshot> probe_;
+    Clock::time_point bind_after_{}, query_after_{}, receiver_after_{}, last_udp_{};
+    unsigned missed_queries_{};
+    uint64_t generation_{}, capability_revision_{}, pending_generation_{}, pending_revision_{};
+    uint16_t requested_http_{};
+    bool closed_{}, refresh_{};
+    void bind();
+    void reset_avatar(const std::string& id);
+    void poll_query();
+    void send(const Bytes& bytes);
+};
+}

@@ -2,7 +2,7 @@
 #include "runtime.hpp"
 
 #include <winsock2.h>
-#include <algorithm>
+#include <fstream>
 #include <chrono>
 #include <filesystem>
 #include <iostream>
@@ -68,16 +68,24 @@ struct Peer {
 };
 
 // Independent wire fixture: one big-endian blob length, 102 keys, two padding bytes.
-Bytes hyperform_frame(std::uint8_t example_value) {
+Bytes jaw_frame(std::uint8_t value) {
     Bytes packet{'/', 't', 'r', 'a', 'c', 'k', 'i', 'n', 'g', '/', 'f', 'a', 'c', 'e', '/', 'v', '1', 0, 0, 0,
                  ',', 'b', 0, 0, 0, 0, 0, 102};
     packet.resize(132);
-    packet[28 + 94] = example_value;
+    packet[28 + 36] = value;
     return packet;
 }
 
-void run(const fs::path& modules) {
+void run() {
     TempConfig config;
+    auto modules = config.root / "modules";
+    fs::create_directory(modules);
+    std::ofstream(modules / "relay.json") << R"({"schema":1,"id":"relay","name":"Relay","enabled":true,
+        "routes":[{"state":"osc:/input","osc":"/output"}]})";
+    std::ofstream(modules / "base.json") << R"({"schema":1,"id":"base","name":"Base","enabled":true,
+        "routes":[{"state":"osc:/base","face":"JawOpen","priority":1}]})";
+    std::ofstream(modules / "override.json") << R"({"schema":1,"id":"override","name":"Override",
+        "routes":[{"state":"osc:/override","face":"JawOpen","priority":2}]})";
     Runtime runtime;
     runtime.load(modules, config.root / "config.json");
     UdpTransport transport(0);
@@ -100,51 +108,40 @@ void run(const fs::path& modules) {
         throw std::runtime_error("host missed inbound OSC message");
     };
 
-    runtime.publish("demo.value", 0.25f);
-    runtime.publish("hyperform.demo", 0.5f);
-    flush();
-    auto demo = peer.read(2000);
-    check(demo && *demo == encode("/avatar/parameters/HostDemo", 0.25f), "generic example route");
-    check(!peer.read(40), "disabled Hyperform sent a frame");
-
-    runtime.set_enabled("hyperform", true);
-    flush();
-    check(!peer.read(40), "unknown avatar received a frame");
+    from_vrchat("/input", 0.25f);
+    check(runtime.state().at("osc:/input") == Value{0.25f}, "Incoming state missing");
+    check(peer.read(2000) == encode("/output", 0.25f), "External input did not reach output");
+    from_vrchat("/base", 0.5f);
+    from_vrchat("/override", 200);
+    check(!peer.read(40), "Unknown avatar received a face frame");
     from_vrchat("/avatar/avatarfullfacetracking", true);
-    check(peer.read(2000) == hyperform_frame(128), "enabled module did not send complete frame");
+    check(peer.read(2000) == jaw_frame(128), "Disabled route claimed a semantic key");
+
+    runtime.set_enabled("override", true);
+    flush();
+    check(peer.read(2000) == jaw_frame(200), "Active higher-priority source lost");
+    from_vrchat("/base", 42);
+    check(!peer.read(40), "Lower-priority claim interrupted current owner");
+    runtime.set_enabled("override", false);
+    flush();
+    check(peer.read(2000) == jaw_frame(42), "Disabling current owner lost underlying value");
 
     from_vrchat("/avatar/change", std::string("avtr_fixture"));
-    check(!runtime.state().contains("hyperform.demo"), "previous avatar state persisted");
-    from_vrchat("/avatar/avatarfullfacetracking", false);
-    runtime.publish("hyperform.demo", 1.0f);
-    flush();
-    check(!peer.read(40), "unsupported avatar received a frame");
+    check(!runtime.state().contains("osc:/base"), "Previous avatar state persisted");
+    from_vrchat("/base", 1.0f);
+    check(!peer.read(40), "New avatar inherited old capability");
     from_vrchat("/avatar/avatarfullfacetracking", true);
-    check(peer.read(2000) == hyperform_frame(255), "new avatar did not receive fresh state");
-
-    runtime.set_enabled("moekoe", true);
-    Bytes glyphs(102, 64);
-    check(runtime.plugin_face(glyphs), "Bundled lyric adapter did not accept frame");
+    check(peer.read(2000) == jaw_frame(255), "New avatar did not receive fresh state");
+    runtime.set_enabled("base", false);
     flush();
-    auto combined = peer.read(2000);
-    auto expected = hyperform_frame(255);
-    for (size_t index = 0; index < 102; ++index)
-        if (index < 94 || index > 99) expected[28 + index] = 64;
-    check(combined == expected, "Bundled MoeKoe manifest must reserve all six Hyperform channels");
-    runtime.set_enabled("moekoe", false);
-    flush();
-    check(peer.read(2000) == hyperform_frame(255), "Stopping plugin must keep Hyperform active");
-    runtime.set_enabled("hyperform", false);
-    flush();
-    check(peer.read(2000) == hyperform_frame(0), "disable did not release TongueSquish");
-    check(!peer.read(40), "more than one release frame");
+    check(peer.read(2000) == jaw_frame(0), "Last owner did not release semantic key");
+    check(!peer.read(40), "More than one release frame");
 }
 } // namespace
 
-int main(int argc, char** argv) {
+int main() {
     try {
-        check(argc == 2, "Expected path to bundled modules directory");
-        run(fs::path(argv[1]));
+        run();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

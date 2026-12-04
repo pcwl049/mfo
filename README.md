@@ -1,82 +1,75 @@
 # VRChat OSC Host
 
-Windows x64 桌面宿主，使用 C++23、MSVC 和 Mokufu。可从界面启停 JSON 模块、调节测试输入、查看当前头像及 OSCQuery 参数。模块共享状态总线，由宿主统一收发 UDP。
+Windows x64、C++23 的通用 VRChat OSC 宿主。桌面和控制台使用同一后端。发布包默认有零个模块，具体应用单独开发和分发。
 
-## 试用 MoeKoeOsc 插件
+## 启动
 
-解压完整运行包，打开宿主。在 **MoeKoeMusic 歌词** 栏填写现有 `MoeKoeOsc` 目录（包含 `run.py`），选择演示或播放器模式，再打开 **启用歌词插件**。本机需要能从 PATH 启动 `python.exe`；插件直接读取现用脚本、字库和原有配置。源目录需保留在原来的 `Interface` 目录结构中。
+解压整个运行包。打开 `vrchat-osc-host.exe` 使用桌面界面，或运行 `vrchat-osc-backend.exe` 使用控制台。二者都是宿主入口，同一套端口只需启动一个。控制台显示实际 UDP 端口、OSCQuery HTTP 端口、发现状态和模块数量。Ctrl+C 正常退出。
 
-- **演示**：勾选「使用内置演示歌词」。原程序生成测试歌词，无需播放器或在线歌词服务。要看到头像效果仍需开启 VRChat OSC，并穿戴对应头像。
-- **播放歌曲**：关闭演示选项，启用插件，然后在 MoeKoeMusic 播放歌曲。WebSocket 模式使用 Python 的 websocket-client 包，并要求 MoeKoeMusic 的 API 模式设为始终开启。沿用原程序的 SMTC/窗口标题回退和歌词来源；需要调用酷狗歌词 API 时，使用原配置中的服务地址。切换模式或目录前先停用插件。
-- **KTV V6**：宿主转发插件的 `Ktv/Probe`，收到 `Ktv/Protocol` 回复后原播放器驱动 V6 歌词牌。**体素字幕**沿用原程序的非 V6 路径，输出三个 VS 控制参数和字幕帧。宿主仅在头像确认支持 Face Tracking 时发送合成后的整帧。
-- **通道共存**：`modules/moekoe.json` 的 `face_channels` 按官方名称声明 96 个通道，其余 94–99 六个索引留给其他模块。Hyperform 示例使用其中的 TongueSquish（94）演示仲裁，实际 Hyperform 映射仍需用目标头像验证。体素字幕使用这套头像自己的编码。请在装有对应解码器的头像上启用；普通全脸追踪头像也可能报告支持 102 键。
-- 宿主进程持有面向 VRChat 的 UDP 端口；固定 Python 桥接器与宿主通过本机 TCP 交换事件。请先退出旧的独立 `launch.bat` 实例，避免抢占 9001 或重复发送。插件启动/退出、头像切换和宿主关闭由宿主管理。源目录路径与演示选项保存于本机用户配置。
-- 当前支持与所指 MoeKoeOsc 版本的适配。新增普通模块可继续使用声明式 JSON。MoeKoe 的播放器适配器随宿主发行，清单仅能选择已实现的适配器。
-
-## 运行
-
-解压完整的 Windows 包并运行 `vrchat-osc-host.exe`。保留旁边的 `modules`、`themes`、`assets` 和 `licenses`。需要 x64 Microsoft Visual C++ 2015–2022 运行库及支持 OpenGL 的桌面环境。
-
-1. 在 VRChat 中开启 OSC。默认 VRChat 接收端是 `127.0.0.1:9000`，宿主独占 `127.0.0.1:9001` 接收 VRChat 输出。如果已有程序占用该端口，请选择其他端口，并同步设置 VRChat 输出目的地。
-2. 宿主启动时通过 Windows 监听端口表寻找本机 VRChat.exe 的 OSCQuery 服务，读取 `/?HOST_INFO` 的 UDP 端口和 `/avatar/parameters` 参数树。也可在界面填入实际 HTTP 端口后手动查询。宿主未发布 mDNS 接收服务；VRChat 的输出端口需与宿主匹配。
-3. 将 `modules/generic.json` 中的 `HostDemo` 改为头像已有的可写 Float 参数，重启后拖动 Generic OSC 滑块。界面收发计数表示本机数据报，最终效果请在头像上确认。
-4. Hyperform 示例默认关闭。`hyperform.demo → TongueSquish` 仅用于验证链路。使用启用 **Use All Tracking Keys** 的测试头像，核对它的 Animator 和表情占用，再修改清单中的键名和优先级。宿主与其他可独立发送整帧的程序之间没有跨进程仲裁。
-
-可选启动参数示例（PowerShell）：
+宿主在启动时读取可执行文件旁 `modules/` 中的 UTF-8 JSON 清单，也可以显式指定外部目录：
 
 ```powershell
-.\vrchat-osc-host.exe --listen 9101 --target 9100 --modules D:\MyOscModules
+.\vrchat-osc-backend.exe --modules D:\OscModules
 ```
 
-指定 `--target` 后使用手动目的端口；点击查询按钮可重新使用 OSCQuery。模块启用状态写入 `%LOCALAPPDATA%\VRChatOscHost\settings.json`，清单改动在下次启动时加载。
+模块的启用状态保存于 `%LOCALAPPDATA%\VRChatOscHost\settings.json`。删除程序目录不会删除该用户配置。调整清单内容后重新启动宿主。桌面界面可启停模块；控制台也读取相同的启用状态。
 
-## 编写模块
+## 模块接口
 
-每个模块是目录下的一个 UTF-8 JSON 文件。清单指定唯一小写 ASCII ID、显示名、默认启用状态和路由；加载器仅解释已知字段。示例把 VRChat 输出的 Float 路由到另一个参数：
+当前接口是声明式 JSON。宿主执行清单中的状态路由，外部应用以 OSC 消息传入输入。源码、脚本、播放器和 DLL 都不由清单启动。
+
+以下示意清单可由模块作者保存到自己的模块目录：
 
 ```json
 {
   "schema": 1,
-  "id": "mirror",
-  "name": "Mirror input",
+  "id": "example",
+  "name": "Example",
   "enabled": true,
   "routes": [
-    {"state": "osc:/avatar/parameters/Input", "osc": "/avatar/parameters/Output"}
+    {"state": "osc:/example/value", "osc": "/avatar/parameters/Output"},
+    {"state": "osc:/example/jaw", "face": "JawOpen", "priority": 10}
   ]
 }
 ```
 
-- 普通命名状态可通过界面写入 0–1 浮点值。入站单参数 OSC 消息以 `osc:<地址>` 发布到同一总线，支持 bool、int32、float32、string。泛用输出保留值类型。入站支持单条消息及嵌套 OSC bundle。MoeKoe 插件可转发协议允许的即时 bundle；宿主未实现定时调度。
-- Face 路由形如 `{"state":"tracking.jaw","face":"JawOpen","priority":10}`。bool 映射为 0/255，整数接受 0–255，浮点接受 0–1 并四舍五入量化。每个键独立仲裁，较高优先级优先，同级取字典序较小的模块 ID。停用后交还给其他活跃来源，其余键补零。
-- 宿主保留 `/tracking/face/v1`，按官方顺序封装一个 `,b`，102 字节有效数据加 OSC 对齐共 132 字节。普通路由仅在头像能力已确认且合成值变化后发送。体素字幕的活跃帧保留原播放器的重复发送节奏。切换头像会清空旧状态与发送队列。正常退出时，已发送过非中性帧的宿主会尝试发送中性帧。
-- 102 个键各有固定表情语义，UDP 与远端头像同步不保证逐字节交付。[VRChat Face Tracking 协议与键表](https://creators.vrchat.com/avatars/face-tracking/osc/) · [VRChat OSCQuery 指南](https://github.com/vrchat-community/osc/wiki/OSCQuery)
+- 单条 OSC 输入以 `osc:<地址>` 发布到共享状态总线。支持 bool、int32、float32、string 和嵌套的即时输入 bundle。路由保留标量类型；相同状态值去重，直接回写来源地址的路由会抑制回声。
+- Face 路由按官方语义键声明所有权。较高优先级获胜，同级按模块 ID 字典序。布尔映射到 0/255，整数接受 0–255，浮点接受 0–1。停用模块时，通道回退到下一个活跃来源；没有来源时回到零。
+- 一个 UDP 传输实例负责收发，一个合成器按官方顺序发送 `/tracking/face/v1`，每帧一个 `,b`、102 字节有效载荷。头像通过 `/avatar/avatarfullfacetracking` 或 OSCQuery 确认能力后才发送。所有语义通道使用相同仲裁规则。切换头像会清理旧声明、状态、能力与待发队列。[VRChat Face Tracking 键表](https://creators.vrchat.com/avatars/face-tracking/osc/)
 
-## 从源码构建
+## 端口与发现
 
-安装 Visual Studio 2022 17.14 或兼容的较新 MSVC、Desktop development with C++、Windows SDK、CMake 3.26+ 和 Ninja。准备可读的 [Mokufu 仓库](https://github.com/pcwl049/mokufu)，本次使用提交 `b11c1c47035af90b943d2c82ce71a42e944506cd`。首次配置需要获取 nlohmann/json、GLFW 和 Dear ImGui，已有依赖缓存也可使用。宿主通过 CMake 引入 Mokufu，所有编译产物位于宿主自己的 build 目录。
+默认在本机 UDP 9001 接收，向本机 9000 发送。后台根据 Windows 监听端口表找到 VRChat.exe 的 OSCQuery 服务，读取 `/?HOST_INFO` 中的实际发送目的端口、头像 ID、面捕能力和参数树。查询失败后每两秒重试，成功后每十秒更新；头像切换会立即重新查询。旧查询结果按会话代次丢弃。固定接收端口被占用时，宿主按两秒间隔重新绑定。
 
-在 **x64 Native Tools Command Prompt for VS 2022** 中，从本仓库根目录执行：
+宿主自身也提供只监听 `127.0.0.1` 的 OSCQuery HTTP 服务，在参数树声明头像事件和外部模块订阅的 OSC 地址。可选启动方式：
+
+| 选项 | 用途 |
+| --- | --- |
+| `--listen 9101 --target 9100` | 固定本机收发端口，停止自动发现和多播公告。VRChat 输出需与接收端口匹配。 |
+| `--query-port 端口` | 指定本机 VRChat 的 OSCQuery HTTP 端口，发送目的 UDP 端口从服务获知。 |
+| `--advertise-mdns` | 允许在局域网公布 OSC/OSCQuery 服务名与端口；OSC 和 HTTP 数据仍限本机。未指定接收端口且 9001 被占用时可选择空闲端口并公告。 |
+
+Windows 的回环接口可能接受 DNS-SD 注册而无法被其他进程浏览；固定端口模式不依赖多播。局域网模式的可见性还取决于 Windows 网卡和防火墙。[VRChat OSCQuery 指南](https://github.com/vrchat-community/osc/wiki/OSCQuery)
+
+## MSVC 构建与测试
+
+使用 Visual Studio 2022 17.14 或更新版本的 x64 Native Tools Command Prompt，安装 C++ 桌面开发、Windows SDK、Ninja 和 CMake 3.26+。首次配置会获取固定版本的 nlohmann/json。
+
+只构建后端及测试，无需 Mokufu、OpenGL 或 Python：
 
 ```bat
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMOKUFU_SOURCE_DIR=E:/Projects/IMGUI
-cmake --build build
-ctest --test-dir build --output-on-failure
-build\vrchat-osc-host.exe
+cmake -S . -B build-core -G Ninja -DCMAKE_BUILD_TYPE=Release -DHOST_BUILD_UI=OFF
+cmake --build build-core
+ctest --test-dir build-core --output-on-failure
+build-core\vrchat-osc-backend.exe
 ```
 
-也可用 Visual Studio 的“打开文件夹”打开本仓库，在 CMake 设置中指定 `MOKUFU_SOURCE_DIR`。用 Visual Studio 多配置生成器时，构建加 `--config Release`，测试加 `-C Release`。
+桌面构建额外指定 Mokufu 源码目录，已验证提交 `b11c1c47035af90b943d2c82ce71a42e944506cd`：
 
-## 源码与验证
+```bat
+cmake -S . -B build-desktop -G Ninja -DCMAKE_BUILD_TYPE=Release -DMOKUFU_SOURCE_DIR=E:/Projects/IMGUI
+cmake --build build-desktop
+ctest --test-dir build-desktop --output-on-failure
+```
 
-| 文件 | 职责 |
-| --- | --- |
-| src/main.cpp | Mokufu 界面、后台 UDP 循环、查询和头像事件协调 |
-| src/protocol.* | OSC 编解码、官方键表、每键仲裁与整帧编码 |
-| src/runtime.* | JSON 校验、启停与配置、状态路由、头像能力门控 |
-| src/network.* | 独占 UDP 传输、Windows 本机端点发现与 OSCQuery HTTP 客户端 |
-| src/moekoe_process.* | 歌词插件进程、握手与双向事件传递 |
-| plugins/moekoe/bridge.py | 复用现用播放器的配置、歌词源与 KTV/体素字幕输出 |
-| modules/*.json | MoeKoeOsc、Generic OSC 与待验证的 Hyperform 映射 |
-| tests/* | 字节级协议、模块与状态、真实 UDP/HTTP 回环和示例模块端到端测试 |
-
-要运行实际歌词插件的端到端测试，在配置 CMake 前设置环境变量 `MOEKOE_SOURCE` 为包含 `run.py` 的现用目录；需安装 Python 并加到 PATH。测试启动桌面程序和演示子进程，使用临时配置和 UDP 端口模拟头像回复。桌面冒烟测试通过隐藏的 Mokufu 窗口实际渲染四帧。协议和回环测试可在没有运行 VRChat 的机器上执行。下一步在目标头像上验证 Generic 参数、切换头像的能力状态，以及 Hyperform 的输入键、渲染效果和通道占用。
+`src/backend.*` 管理连接与头像会话，`runtime.*` 解释外部清单并路由状态，`protocol.*` 实现基础消息和整帧仲裁，`network.*` 与 `receiver_service.*` 提供 UDP 和 OSCQuery 双向接口。测试仅使用临时模块、独立本机端口和模拟头像。

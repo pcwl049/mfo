@@ -145,7 +145,8 @@ struct UdpTransport::Impl {
     }
 };
 
-UdpTransport::UdpTransport(std::uint16_t listen_port, std::uint16_t target_port)
+UdpTransport::UdpTransport(std::uint16_t listen_port, std::uint16_t target_port,
+                           bool fallback_to_dynamic_port)
     : impl_(std::make_unique<Impl>()) {
     set_target_port(target_port);
     auto& socket = impl_->socket;
@@ -156,8 +157,14 @@ UdpTransport::UdpTransport(std::uint16_t listen_port, std::uint16_t target_port)
                    reinterpret_cast<const char*>(&exclusive), sizeof(exclusive)) != 0)
         fail("Setting exclusive OSC port", WSAGetLastError());
     auto local = loopback(listen_port);
-    if (bind(socket, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) != 0)
-        fail("Binding OSC receive port", WSAGetLastError());
+    if (bind(socket, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) != 0) {
+        const int err = WSAGetLastError();
+        if (!fallback_to_dynamic_port || (err != WSAEADDRINUSE && err != WSAEACCES))
+            fail("Binding OSC receive port", err);
+        local = loopback(0);
+        if (bind(socket, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) != 0)
+            fail("Binding alternate OSC receive port", WSAGetLastError());
+    }
     int length = sizeof(local);
     if (getsockname(socket, reinterpret_cast<sockaddr*>(&local), &length) != 0)
         fail("Reading OSC receive port", WSAGetLastError());
