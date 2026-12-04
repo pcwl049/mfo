@@ -9,7 +9,8 @@ public:
     ~HostUi();
     HostUi(const HostUi&) = delete;
     HostUi& operator=(const HostUi&) = delete;
-    void draw(host::Backend&, std::mutex&, const host::Options&);
+    // Returns true once a verified update installer has taken over.
+    bool draw(host::Backend&, std::mutex&, const host::Options&);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

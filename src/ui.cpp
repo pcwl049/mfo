@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "ui.hpp"
+#include "update_ui.hpp"
 #include "backend.hpp"
 #include "module_store.hpp"
 #include <mokufu.h>
@@ -597,6 +598,7 @@ struct HostUi::Impl {
     std::map<S, Value> prior;
     std::map<S, double> changed;
     TooltipState tips;
+    UpdateUi updates;
     double entered = -10, toast_time = -10, discover_time = -10, reload_time = -10, last_rx = -1000, rate_time = -1;
     uint64_t last_seen{}, old_rx{}, old_tx{};
     double rx_rate{}, tx_rate{};
@@ -822,6 +824,8 @@ struct HostUi::Impl {
                 d->AddRectFilled(q, at(q, rw, 38), with_alpha(soft, hv * 0.85f), px(8));
             icon(icons[i], at(q, 17.f + 2.5f * hv, 19.f), page == pages[i] ? accent_soft : blend(mute, fg, hv * 0.5f));
             text_mid(q, 38.f, 36.f, names[i], 15, page == pages[i] ? fg : blend(fg, fg, 1.f), rw - 56.f);
+            if (i == 0 && page != Page::overview && updates.phase() == UpdatePhase::available)
+                dot(at(q, rw - 16.f, 19.f), 3.1f, accent);
             if (i == 2 && (!f.issues.empty() || !f.catalog.empty() || !f.udp.empty() || !f.receiver_error.empty()))
                 dot(at(q, rw - 16.f, 19.f), 3.1f, amber);
             G::PopID();
@@ -930,9 +934,34 @@ struct HostUi::Impl {
     void overview(Backend& b, std::mutex& m, const Frame& f, const Options& o) {
         {
             Block a(entered, 0);
+            const auto phase = updates.phase();
+            const bool busy = phase == UpdatePhase::checking || phase == UpdatePhase::downloading ||
+                              phase == UpdatePhase::verified || phase == UpdatePhase::launched;
+            const bool install = updates.release().has_value();
+            const char* label = install ? "下载并安装" : "检查更新";
+            if (phase == UpdatePhase::checking) label = "正在检查";
+            if (phase == UpdatePhase::downloading) label = "正在下载和校验";
+            if (phase == UpdatePhase::verified || phase == UpdatePhase::launched) label = "正在启动安装";
+            const auto p = pos();
+            const float w = width(), bw = std::min(154.f, w);
             title("概览");
+            const float y = w < 250.f ? 40.f : 0.f;
+            G::BeginDisabled(busy);
+            if (action("##app-update", label, at(p, y ? 0.f : w - bw, y), bw, Icon::refresh, -10, busy)) {
+                if (install) updates.download();
+                else updates.check();
+            }
+            G::EndDisabled();
+            finish(p, y + 36.f);
             gap(4);
-            paragraph("查看连接、头像和常用插件。", mute, 14);
+            S status = "风弦 MFO " MFO_VERSION;
+            if (install) status += "  →  " + updates.release()->version + "  ·  GitHub / pcwl049/mfo";
+            else if (phase == UpdatePhase::current) status += "  ·  已是最新版本";
+            paragraph(status, install ? accent_soft : mute, 14);
+            if (phase == UpdatePhase::available)
+                paragraph("校验通过后将关闭 MFO，打开安装程序。", mute, 13);
+            if (phase == UpdatePhase::failed)
+                paragraph(updates.error(), red, 13);
         }
         gap(22);
         {
@@ -1456,6 +1485,8 @@ struct HostUi::Impl {
     }
 
     void draw(Backend& b, std::mutex& m, const Options& o) {
+        if (first && !o.smoke) updates.check(true);
+        updates.poll();
         tips.begin_frame();
         Frame f = Frame::read(b, m);
         if (first) port = o.query_port;
@@ -1533,4 +1564,7 @@ struct HostUi::Impl {
 
 HostUi::HostUi() : impl_(std::make_unique<Impl>()) {}
 HostUi::~HostUi() = default;
-void HostUi::draw(host::Backend& b, std::mutex& m, const host::Options& o) { impl_->draw(b, m, o); }
+bool HostUi::draw(host::Backend& b, std::mutex& m, const host::Options& o) {
+    impl_->draw(b, m, o);
+    return impl_->updates.phase() == host::UpdatePhase::verified && impl_->updates.launch();
+}

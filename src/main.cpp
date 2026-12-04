@@ -4,6 +4,8 @@
 #include "window_state.hpp"
 
 #include <mokufu.h>
+#define GLFW_INCLUDE_NONE
+#include <GLFW/glfw3.h>
 #include <windows.h>
 
 #include <chrono>
@@ -55,7 +57,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             host::draw_glacier_canvas(ImGui::GetBackgroundDrawList(), vp->Pos,
                                 ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
                                 static_cast<float>(ImGui::GetTime()), mokufu::reduced_motion());
-            ui.draw(backend, backend_mutex, options);
+            if (ui.draw(backend, backend_mutex, options))
+                glfwSetWindowShouldClose(glfwGetCurrentContext(), GLFW_TRUE);
         });
         if (!options.smoke && result == 0 && window.presented() &&
             !host::window::save(geometry_file, window.placement()))
