@@ -4,12 +4,10 @@
 
 # 风弦 MFO
 
-**Windows x64 的插件化 VRChat OSC 宿主**
+Windows x64 的 VRChat OSC 宿主
 
-[![Version](https://img.shields.io/badge/version-0.1.2-2CB8EB?style=flat-square&labelColor=18222F)](CMakeLists.txt)
-[![Platform](https://img.shields.io/badge/Windows-x64-4FA8D8?style=flat-square&labelColor=18222F)](#从源码构建)
-[![C++23](https://img.shields.io/badge/C%2B%2B-23-5699C4?style=flat-square&labelColor=18222F)](#从源码构建)
-[![UI](https://img.shields.io/badge/UI-Mokufu-32BDF2?style=flat-square&labelColor=18222F)](#使用)
+[![Version](https://img.shields.io/badge/version-0.1.5-2CB8EB?style=flat-square&labelColor=18222F)](https://github.com/pcwl049/mfo/releases/latest)
+[![Platform](https://img.shields.io/badge/Windows-x64-4FA8D8?style=flat-square&labelColor=18222F)](#下载)
 
 <br />
 
@@ -19,59 +17,33 @@
 
 ---
 
-多个 VRChat 头像扩展共用同一个 OSC 宿主进程。统一收发 UDP、自动发现 VRChat 连接、查看头像实时参数，插件通过 `modules/` 下的 JSON 清单热加载。
+多个头像 OSC 功能共用一个进程收发。插件是 `modules/` 目录下的 JSON 文件，可以输出头像参数和 VRChat 原生面捕。
 
-```mermaid
-flowchart LR
-    VRC[VRChat] <--> CORE[风弦 MFO]
-    MOD[modules 插件清单] --> CORE
-    CORE <--> UI[mfo.exe]
-    CORE <--> CLI[mfo-backend.exe]
-```
+## 下载
 
-## 安装与更新
+到 [Releases](https://github.com/pcwl049/mfo/releases/latest) 下载 `MFO-Setup-版本号-x64.exe`，双击安装，然后从开始菜单打开 **风弦 MFO**。
 
-从 [GitHub Releases](https://github.com/pcwl049/mfo/releases/latest) 下载 Windows x64 安装程序（`MFO-Setup-版本号-x64.exe`），双击即可为当前用户安装，默认目录为 `E:\Program Files\MFO`。没有可用的 E 盘时优先选择其他非系统固定盘，已有安装升级时沿用原目录。安装后从开始菜单打开 **风弦 MFO**。卸载入口在 Windows 设置的「已安装的应用」中。
-
-桌面版启动时在后台检查稳定版本，也可在「概览」手动检查。发现新版后，点击 **下载并安装**；程序核对 GitHub 发布资产的大小与 SHA-256，再打开安装程序进行升级。覆盖安装沿用原安装目录，保留用户配置和模块。
+更新在「概览」里检查和安装，配置与插件会保留。
 
 ## 使用
 
-| 程序 | 说明 |
-| --- | --- |
-| `mfo.exe` | 桌面主程序 |
-| `mfo-backend.exe` | 无界面后台版 |
-| `mfo-modules.exe` | 命令行插件管理 |
+1. VRChat 里启用 OSC。
+2. 打开 MFO，在「概览」点 **导入插件** 选择 `.json` 文件，或放进 `modules/` 后点 **重新扫描**。
+3. 在插件页启用插件。
 
-启动 `mfo.exe` 后，在「概览」点击 **导入插件** 加载 `.json` 清单，或将文件放入同级 `modules/` 目录后点击 **重新扫描**。顶栏可随时暂停或恢复全部输出。
+## 文档
 
-## 插件清单
-
-```json
-{
-  "schema": 1,
-  "id": "example",
-  "name": "示例控制",
-  "version": "1.0.0",
-  "description": "控制头像参数与面捕通道",
-  "enabled": true,
-  "routes": [
-    { "state": "demo.intensity", "osc": "/avatar/parameters/Intensity" },
-    { "state": "osc:/example/jaw", "face": "JawOpen", "priority": 10 }
-  ]
-}
-```
-
-- 非 `osc:` 键会在插件页生成快捷滑块；`osc:` 键接收外部 OSC 输入。
-- 指定 `"avatar_ids": ["avtr_..."]` 可将插件限定在特定头像生效。
-- 面捕路由可用 `initial` 为首次操作设置 0–1 的初始值，`label` 指定控件名称；本地面捕路由设 `"toggle":true` 时用开关发送 0 或 255，初值只能是 0 或 1。模块可选 `face_refresh_hz`（1–30），让宿主在值不变时定期刷新整帧。开启模块后要有控制输入才会开始发送。
+- [插件清单](docs/manifest.md)：字段说明，包括外部面捕输入 `face_input`
+- [头像接入](docs/avatar-setup.md)：头像需要的参数和面捕设置
 
 <details>
-<summary>启动参数与命令行管理</summary>
+<summary>命令行与启动参数</summary>
+
+安装目录里还有两个程序：`mfo-backend.exe` 是无界面版本，`mfo-modules.exe` 用来在命令行管理插件。
 
 ```powershell
-.\mfo.exe --modules D:\OscModules
-.\mfo.exe --listen 9101 --target 9100
+.\mfo.exe --modules D:\OscModules       # 指定插件目录
+.\mfo.exe --listen 9101 --target 9100   # 手动指定端口
 .\mfo.exe --query-port 54321
 
 .\mfo-modules.exe install D:\Downloads\example.json
@@ -82,7 +54,7 @@ flowchart LR
 
 </details>
 
-<details id="从源码构建">
+<details>
 <summary>从源码构建（Windows x64 / MSVC / Ninja）</summary>
 
 ```bat
@@ -99,3 +71,5 @@ cmake -S . -B build-core -G Ninja -DCMAKE_BUILD_TYPE=Release -DHOST_BUILD_UI=OFF
 cmake --build build-core
 ctest --test-dir build-core --output-on-failure
 ```
+
+</details>
