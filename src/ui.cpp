@@ -188,6 +188,7 @@ S label(const Module& m) {
 S keylabel(const Module& mod, const S& k) {
     for (const auto& r : mod.routes) {
         if (r.state == k) {
+            if (!r.label.empty()) return r.label;
             SV t = r.target;
             if (t.starts_with("/avatar/parameters/")) return S(t.substr(19));
             if (!t.empty()) return S(t);
@@ -1039,7 +1040,8 @@ struct HostUi::Impl {
 
     void knob(Backend& b, std::mutex& m, const Frame& f, const Module& mod, const S& k, ImVec2 p, float w) {
         auto it = f.states.find(k);
-        float v = 0.f;
+        const auto route = std::ranges::find(mod.routes, k, &Route::state);
+        float v = route != mod.routes.end() ? route->initial.value_or(0.f) : 0.f;
         if (it != f.states.end()) {
             if (auto a = std::get_if<float>(&it->second)) v = *a;
             else if (auto a = std::get_if<int32_t>(&it->second)) v = float(*a);
@@ -1054,6 +1056,16 @@ struct HostUi::Impl {
         const float lw = std::min(126.f, w * 0.28f);
         const float sw = std::max(16.f, w - lw);
         text_mid(at(p, 0, row_cy - 16.f), 32.f, 0.f, keylabel(mod, k), 15, fg, lw - 10.f);
+
+        if (route != mod.routes.end() && route->toggle) {
+            const bool on = v >= 0.5f;
+            if (toggle("##face-toggle", on, at(p, lw + 8.f, row_cy - 13.f)))
+                publish(b, m, f, mod, k, on ? 0.f : 1.f);
+            text_mid(at(p, lw + 56.f, row_cy - 16.f), 32.f, 0.f, on ? "开启" : "关闭", 14, mute);
+            G::EndDisabled();
+            G::PopID();
+            return;
+        }
 
         const ImVec2 sp = at(p, lw, row_cy - 15.f);
         place(sp);

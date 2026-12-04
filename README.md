@@ -6,7 +6,7 @@
 
 **Windows x64 的插件化 VRChat OSC 宿主**
 
-[![Version](https://img.shields.io/badge/version-0.1.0-2CB8EB?style=flat-square&labelColor=18222F)](CMakeLists.txt)
+[![Version](https://img.shields.io/badge/version-0.1.2-2CB8EB?style=flat-square&labelColor=18222F)](CMakeLists.txt)
 [![Platform](https://img.shields.io/badge/Windows-x64-4FA8D8?style=flat-square&labelColor=18222F)](#从源码构建)
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-5699C4?style=flat-square&labelColor=18222F)](#从源码构建)
 [![UI](https://img.shields.io/badge/UI-Mokufu-32BDF2?style=flat-square&labelColor=18222F)](#使用)
@@ -64,6 +64,7 @@ flowchart LR
 
 - 非 `osc:` 键会在插件页生成快捷滑块；`osc:` 键接收外部 OSC 输入。
 - 指定 `"avatar_ids": ["avtr_..."]` 可将插件限定在特定头像生效。
+- 面捕路由可用 `initial` 为首次操作设置 0–1 的初始值，`label` 指定控件名称；本地面捕路由设 `"toggle":true` 时用开关发送 0 或 255，初值只能是 0 或 1。模块可选 `face_refresh_hz`（1–30），让宿主在值不变时定期刷新整帧。开启模块后要有控制输入才会开始发送。
 
 <details>
 <summary>启动参数与命令行管理</summary>

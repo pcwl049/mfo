@@ -1,5 +1,6 @@
 #pragma once
 #include "protocol.hpp"
+#include <chrono>
 #include <deque>
 #include <filesystem>
 #include <functional>
@@ -15,6 +16,9 @@ struct Route {
     std::string state;
     std::string target;
     int priority = 0;
+    std::optional<float> initial;
+    std::string label;
+    bool toggle = false;
     bool operator==(const Route&) const = default;
 };
 struct Module {
@@ -22,6 +26,7 @@ struct Module {
     std::string id, name, description, version;
     bool enabled = false;
     bool pending_validation = false;
+    int face_refresh_hz = 0;
     std::vector<Route> routes;
     std::vector<std::string> avatar_ids;
     bool operator==(const Module&) const = default;
@@ -60,7 +65,8 @@ public:
     bool user_paused() const noexcept { return user_paused_; }
     bool output_suspended() const noexcept { return transport_suspended() || user_paused(); }
     bool applies_to_avatar(const Module& module) const;
-    void flush(const std::function<void(const Bytes&)>& send);
+    void flush(const std::function<void(const Bytes&)>& send,
+               std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
     void shutdown(const std::function<void(const Bytes&)>& send);
 
 private:
@@ -91,6 +97,7 @@ private:
     FaceMux face_;
     std::set<std::string> face_contributors_;
     Bytes sent_face_;
+    std::chrono::steady_clock::time_point last_face_sent_{};
     bool face_dirty_ = false;
     std::string avatar_id_;
     bool avatar_face_capable_ = false;

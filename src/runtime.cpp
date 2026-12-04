@@ -68,10 +68,16 @@ void check_schema(const Json& json) {
 
 Module parse_manifest(const fs::path& path) {
     const auto json = read_json(path);
-    fields(json, {"schema", "id", "name", "description", "enabled", "pending_validation", "routes", "version", "avatar_ids"});
+    fields(json, {"schema", "id", "name", "description", "enabled", "pending_validation", "routes", "version", "avatar_ids", "face_refresh_hz"});
     check_schema(json);
     Module mod;
     mod.path = fs::absolute(path).lexically_normal();
+    if (json.contains("face_refresh_hz")) {
+        const auto& hz = json.at("face_refresh_hz");
+        if (!hz.is_number_integer() || hz < 1 || hz > 30)
+            throw std::runtime_error("face_refresh_hz must be an integer in [1,30]");
+        mod.face_refresh_hz = hz.get<int>();
+    }
     if (json.contains("avatar_ids")) {
         mod.avatar_ids = json.at("avatar_ids").get<std::vector<std::string>>();
         if (mod.avatar_ids.empty()) throw std::runtime_error("avatar_ids must contain at least one ID");
@@ -95,9 +101,21 @@ Module parse_manifest(const fs::path& path) {
         const bool face = item.contains("face");
         if (face == item.contains("osc")) throw std::runtime_error("A route needs one OSC address or face key");
         Route route{face ? RouteKind::face : RouteKind::osc, text_field(item, "state"),
-                    text_field(item, face ? "face" : "osc")};
+                    text_field(item, face ? "face" : "osc"), 0, {}, {}, false};
+        if (item.contains("label")) route.label = text_field(item, "label");
         if (face) {
-            fields(item, {"state", "face", "priority"});
+            fields(item, {"state", "face", "priority", "initial", "label", "toggle"});
+            route.toggle = item.value("toggle", false);
+            if (route.toggle && route.state.starts_with("osc:"))
+                throw std::runtime_error("Face toggle requires a local input");
+            if (item.contains("initial")) {
+                const auto& initial = item.at("initial");
+                if (!initial.is_number() || initial < 0 || initial > 1)
+                    throw std::runtime_error("Face route initial value must be in [0,1]");
+                route.initial = initial.get<float>();
+                if (route.toggle && *route.initial != 0.f && *route.initial != 1.f)
+                    throw std::runtime_error("Face toggle initial value must be 0 or 1");
+            }
             if (!FaceMux::valid_key(route.target) || !face_keys.insert(route.target).second)
                 throw std::runtime_error("Unknown or repeated face key: " + route.target);
             if (item.contains("priority")) {
@@ -107,7 +125,7 @@ Module parse_manifest(const fs::path& path) {
                 route.priority = priority.get<int>();
             }
         } else {
-            fields(item, {"state", "osc"});
+            fields(item, {"state", "osc", "label"});
             const auto& addr = route.target;
             if (addr.front() != '/' || addr.find_first_of(" #*,?[]{}") != std::string::npos ||
                 addr.find("//") != std::string::npos || addr == face_address ||
@@ -116,6 +134,8 @@ Module parse_manifest(const fs::path& path) {
         }
         mod.routes.push_back(std::move(route));
     }
+    if (mod.face_refresh_hz && face_keys.empty())
+        throw std::runtime_error("face_refresh_hz requires at least one face route");
     return mod;
 }
 
@@ -301,8 +321,14 @@ void Runtime::route(const Module& module, const Route& binding, const Value& val
         }
         outgoing_.push_back({{module.id}, encode(binding.target, value), binding.target, value});
     } else if (auto byte = face_byte(value)) {
-        face_.set(module.id, binding.target, binding.priority, *byte);
-        face_contributors_.insert(module.id);
+        if (face_contributors_.insert(module.id).second) {
+            for (const auto& route : module.routes) {
+                if (route.kind == RouteKind::face && route.initial)
+                    face_.set(module.id, route.target, route.priority, *face_byte(*route.initial));
+            }
+        }
+        const auto level = binding.toggle ? static_cast<std::uint8_t>(*byte >= 128 ? 255 : 0) : *byte;
+        face_.set(module.id, binding.target, binding.priority, level);
         face_dirty_ = true;
     }
 }
@@ -439,7 +465,8 @@ void Runtime::receive(const Message& msg) {
     update("osc:" + msg.address, msg.value, msg.address);
 }
 
-void Runtime::flush(const std::function<void(const Bytes&)>& send) {
+void Runtime::flush(const std::function<void(const Bytes&)>& send,
+                    std::chrono::steady_clock::time_point now) {
     if (output_suspended()) return;
     while (!outgoing_.empty()) {
         const auto& item = outgoing_.front();
@@ -451,11 +478,19 @@ void Runtime::flush(const std::function<void(const Bytes&)>& send) {
         }
         outgoing_.pop_front();
     }
-    if (avatar_face_capable_ && face_dirty_) {
+    if (!avatar_face_capable_) return;
+    int refresh_hz = 0;
+    for (const auto& module : modules_)
+        if (module.face_refresh_hz && face_contributors_.contains(module.id))
+            refresh_hz = std::max(refresh_hz, module.face_refresh_hz);
+    const bool refresh_due = refresh_hz &&
+        now - last_face_sent_ >= std::chrono::microseconds(1000000 / refresh_hz);
+    if (face_dirty_ || refresh_due) {
         auto packet = face_.packet();
-        if (packet != sent_face_) {
+        if (refresh_due || packet != sent_face_) {
             send(packet);
             sent_face_ = std::move(packet);
+            last_face_sent_ = now;
         }
         face_dirty_ = false;
     }

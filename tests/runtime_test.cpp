@@ -371,6 +371,53 @@ void user_pause_independent_of_peer_safety() {
           "Fresh input did not route on verified peer after resume");
 }
 
+void face_initials_and_refresh() {
+    using namespace std::chrono_literals;
+    Fixture files;
+    files.add("live-face.json", R"({"schema":1,"id":"live","name":"Live","enabled":true,"face_refresh_hz":20,"routes":[
+        {"state":"gate","face":"SoftPalateClose","initial":1,"label":"Gate","toggle":true},
+        {"state":"axis","face":"TongueTwistRight","initial":0.5},
+        {"state":"slice","face":"ThroatSwallow","initial":0.5}]})");
+    Runtime runtime;
+    runtime.load(files.modules, files.config);
+    std::vector<Bytes> packets;
+    const auto start = std::chrono::steady_clock::time_point{} + 1s;
+    auto flush = [&](auto now) { runtime.flush([&](const Bytes& b){packets.push_back(b);}, now); };
+    runtime.receive({"/avatar/avatarfullfacetracking", true});
+    flush(start);
+    check(packets.empty(), "Initial controls activated without input");
+    runtime.publish("slice", .25f);
+    flush(start);
+    check(packets.size() == 1 && packets[0][28+98] == 255 && packets[0][28+96] == 128 &&
+          packets[0][28+99] == 64, "First input did not initialize complete face state");
+    flush(start + 49ms);
+    check(packets.size() == 1, "Stable frame refreshed too early");
+    flush(start + 50ms);
+    check(packets.size() == 2 && packets[0] == packets[1], "Stable face frame did not refresh");
+    runtime.publish("axis", .75f);
+    flush(start + 51ms);
+    check(packets.size() == 3 && packets.back()[28+96] == 191 && packets.back()[28+99] == 64,
+          "Changing axis reset previously active controls");
+    runtime.publish("gate", .45f);
+    flush(start + 52ms);
+    check(packets.size() == 4 && packets.back()[28+98] == 0 &&
+          packets.back()[28+96] == 191, "Off did not send a binary gate without changing axis");
+    runtime.publish("gate", .72f);
+    flush(start + 53ms);
+    check(packets.size() == 5 && packets.back()[28+98] == 255,
+          "Restored gate did not normalize a cached fractional value to full activation");
+    runtime.set_enabled("live", false);
+    flush(start + 54ms);
+    check(packets.size() == 6 && packets.back() == FaceMux{}.packet(), "Disable did not release the face");
+    flush(start + 5s);
+    check(packets.size() == 6, "Disabled module was still refreshing");
+    runtime.receive({"/avatar/change", std::string("avtr_new")});
+    runtime.set_enabled("live", true);
+    runtime.publish("axis", .75f);
+    flush(start + 6s);
+    check(packets.size() == 6, "New avatar inherited face output permission");
+}
+
 void validation() {
     Fixture files;
     files.add("good.json", R"({"schema":1,"id":"a","name":"Good","enabled":true,"routes":[]})");
@@ -403,6 +450,7 @@ int main() {
     try {
         routing_and_lifecycle();
         validation();
+        face_initials_and_refresh();
         player_parameter_priority();
         user_pause_independent_of_peer_safety();
         avatar_scope();
