@@ -305,7 +305,7 @@ struct ReceiverService::Impl {
         if (ioctlsocket(listener.value, FIONBIO, &nonblocking))
             throw std::runtime_error("Cannot configure OSCQuery listener");
         port = ntohs(local.sin_port);
-        auto name = "VRChatOscHost-" + std::to_string(port) + "-" + std::to_string(std::random_device{}());
+        auto name = "MFO-" + std::to_string(port) + "-" + std::to_string(std::random_device{}());
         info = {{"NAME", name}, {"OSC_IP", "127.0.0.1"}, {"OSC_PORT", udp}, {"OSC_TRANSPORT", "UDP"},
                 {"EXTENSIONS", {{"ACCESS", true}}}};
         set_catalog(subscriptions, {});

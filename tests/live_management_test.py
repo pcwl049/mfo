@@ -23,7 +23,7 @@ def message(address, value):
 def run(root, backend, manager):
     catalog = root / "modules"
     profile = root / "profile"
-    config = profile / "VRChatOscHost/settings.json"
+    config = profile / "MFO/settings.json"
     source = root / "external.json"
     env = {**os.environ, "LOCALAPPDATA": str(profile)}
     no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))

@@ -13,7 +13,9 @@ Options default_options() {
     wchar_t appdata[32768]{};
     auto length = GetEnvironmentVariableW(L"LOCALAPPDATA", appdata, 32768);
     if (!length || length >= 32768) throw std::runtime_error("LOCALAPPDATA is missing");
-    o.config = fs::path(appdata) / "VRChatOscHost" / "settings.json";
+    const fs::path current = fs::path(appdata) / "MFO";
+    const fs::path legacy = fs::path(appdata) / "VRChatOscHost";
+    o.config = (!fs::exists(current) && fs::is_directory(legacy) ? legacy : current) / "settings.json";
     return o;
 }
 Options options() {

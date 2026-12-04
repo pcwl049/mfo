@@ -1,29 +1,29 @@
-# VRChat OSC Host
+# 风弦 MFO
 
 Windows x64、C++23 的通用 VRChat OSC 宿主。桌面和控制台使用同一后端。发布包默认有零个模块，具体应用单独开发和分发。
 
 ## 启动
 
-解压整个运行包。打开 `vrchat-osc-host.exe` 使用桌面界面，或运行 `vrchat-osc-backend.exe` 使用控制台。二者都是宿主入口，同一套端口只需启动一个。控制台显示实际 UDP 端口、OSCQuery HTTP 端口、发现状态和模块数量。Ctrl+C 正常退出。
+解压整个运行包。打开 `mfo.exe` 使用桌面界面，或运行 `mfo-backend.exe` 使用控制台。二者都是宿主入口，同一套端口只需启动一个。控制台显示实际 UDP 端口、OSCQuery HTTP 端口、发现状态和模块数量。Ctrl+C 正常退出。
 
 宿主在启动时读取可执行文件旁 `modules/` 中的 UTF-8 JSON 清单，也可以显式指定外部目录：
 
 ```powershell
-.\vrchat-osc-backend.exe --modules D:\OscModules
+.\mfo-backend.exe --modules D:\OscModules
 ```
 
 ## 管理外部模块
 
-`vrchat-osc-modules.exe` 与宿主放在同一目录，默认操作同一个 `modules/`，启停设置位于 `%LOCALAPPDATA%\VRChatOscHost\settings.json`。如果宿主使用自定义目录，管理命令也加上 `--modules D:\OscModules`。以下命令中的文件由模块作者提供，发布包保持空目录。
+`mfo-modules.exe` 与宿主放在同一目录，默认操作同一个 `modules/`，启停设置位于 `%LOCALAPPDATA%\MFO\settings.json`。升级用户已有的 VRChatOscHost 配置目录会继续使用；MFO 目录已存在时优先。若宿主使用自定义目录，管理命令也加上 `--modules D:\OscModules`。以下命令中的文件由模块作者提供，发布包保持空目录。
 
 ```powershell
-.\vrchat-osc-modules.exe validate D:\Downloads\example.json
-.\vrchat-osc-modules.exe install D:\Downloads\example.json
-.\vrchat-osc-modules.exe list
-.\vrchat-osc-modules.exe enable example
-.\vrchat-osc-modules.exe update D:\Downloads\example-v2.json
-.\vrchat-osc-modules.exe disable example
-.\vrchat-osc-modules.exe remove example
+.\mfo-modules.exe validate D:\Downloads\example.json
+.\mfo-modules.exe install D:\Downloads\example.json
+.\mfo-modules.exe list
+.\mfo-modules.exe enable example
+.\mfo-modules.exe update D:\Downloads\example-v2.json
+.\mfo-modules.exe disable example
+.\mfo-modules.exe remove example
 ```
 
 - **查磁盘与查运行状态**。`list` 按磁盘文件列出 ID、启停状态、版本、路径和校验问题；`status HTTP端口` 查询正在运行的宿主，端口见控制台的 OSCQuery HTTP 一栏。返回 JSON，含当前清单代次、实际加载的版本、启用状态及逐文件诊断。程序也可在本机 GET `/?MODULES` 获取同一份只读快照。
@@ -90,7 +90,7 @@ Windows 的回环接口可能接受 DNS-SD 注册而无法被其他进程浏览�
 cmake -S . -B build-core -G Ninja -DCMAKE_BUILD_TYPE=Release -DHOST_BUILD_UI=OFF
 cmake --build build-core
 ctest --test-dir build-core --output-on-failure
-build-core\vrchat-osc-backend.exe
+build-core\mfo-backend.exe
 ```
 
 桌面构建额外指定 Mokufu 源码目录，已验证提交 `b11c1c47035af90b943d2c82ce71a42e944506cd`：

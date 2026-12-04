@@ -46,7 +46,7 @@ struct LocalHttp {
     Http session, connection;
     explicit LocalHttp(std::uint16_t port) {
         if (!port) throw std::invalid_argument("HTTP port must be in 1..65535");
-        session = checked_http(WinHttpOpen(L"VRChat OSC Host/1", WINHTTP_ACCESS_TYPE_NO_PROXY,
+        session = checked_http(WinHttpOpen(L"MFO/1", WINHTTP_ACCESS_TYPE_NO_PROXY,
                                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
         if (!WinHttpSetTimeouts(session.get(), 1000, 1000, 1000, 1500))
             fail("Setting OSCQuery timeouts", GetLastError());

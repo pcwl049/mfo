@@ -16,9 +16,9 @@
 namespace {
 namespace fs = std::filesystem;
 constexpr std::string_view usage =
-    "vrchat-osc-modules [--modules DIR] [--config FILE] "
+    "mfo-modules [--modules DIR] [--config FILE] "
     "list | validate FILE | install FILE | update FILE | remove ID | enable ID | disable ID\n"
-    "vrchat-osc-modules status HTTP_PORT\n"
+    "mfo-modules status HTTP_PORT\n"
     "list reads the installed files; status reads the running host.";
 
 std::string utf8(const fs::path& path) {

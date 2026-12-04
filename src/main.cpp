@@ -14,7 +14,7 @@ struct Window {
     explicit Window(host::Backend& b) : backend(b) {}
     void draw() {
         std::lock_guard lock(mutex);
-        mokufu::Heading("VRChat OSC Host");
+        mokufu::Heading("风弦 MFO");
         ImGui::Text("本机接收  %u     →     VRChat  %u     |     收到 %llu     已发 %llu",
                     unsigned(backend.listen), unsigned(backend.target), backend.received, backend.sent);
         if (!backend.socket_error.empty()) {
@@ -81,7 +81,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             }
         });
         mokufu::AppConfig cfg;
-        cfg.title = "VRChat OSC Host";
+        cfg.title = "风弦 MFO";
         cfg.width = 820;
         cfg.height = 700;
         cfg.docking = false;
@@ -93,7 +93,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return options.smoke && !backend.listen ? 2 : result;
     } catch (const std::exception& e) {
         if (wcsstr(GetCommandLineW(), L"--smoke")) OutputDebugStringA(e.what());
-        else MessageBoxA(nullptr, e.what(), "VRChat OSC Host", MB_OK | MB_ICONERROR);
+        else MessageBoxA(nullptr, e.what(), "MFO", MB_OK | MB_ICONERROR);
         return 1;
     }
 }
