@@ -2,6 +2,7 @@
 #include <nlohmann/json.hpp>
 #include "incoming.hpp"
 #include <algorithm>
+#include <deque>
 #include <set>
 #include <stdexcept>
 
@@ -23,6 +24,8 @@ void Backend::query_endpoint(int port) {
     refresh_ = true;
     ++generation_;
     query_after_ = {};
+    face_query_pending_ = true;
+    runtime.invalidate_face_inputs();
 }
 
 void Backend::retry_udp() { bind_after_ = {}; }
@@ -37,6 +40,12 @@ uint16_t Backend::http_port() const { return receiver_ ? receiver_->http_port() 
 
 std::string Backend::receiver_status() const {
     return receiver_ ? receiver_->publish_status() : receiver_error;
+}
+
+std::vector<ModuleIssue> Backend::issues() const {
+    auto result = runtime.issues();
+    result.insert(result.end(), face_input_issues_.begin(), face_input_issues_.end());
+    return result;
 }
 
 void Backend::reset_avatar(const std::string& id) {
@@ -98,6 +107,7 @@ void Backend::poll_query() {
                     else
                         pending_revision_ = capability_revision_;
                 }
+                if (target != result.osc_port) runtime.invalidate_face_inputs(/*target_changed=*/true);
                 target = result.osc_port;
                 if (udp_) udp_->set_target_port(target);
                 if (!live_face && result.full_face_tracking && pending_revision_ == capability_revision_)
@@ -106,6 +116,7 @@ void Backend::poll_query() {
                 for (const auto& [address, value] : result.parameter_values)
                     if (!udp_during_query_.contains(address)) runtime.observe_parameter(address, value);
                 runtime.set_output_suspended(false);
+                face_query_pending_ = false;
                 avatar_state_dirty_ = true;
                 missed_queries_ = 0;
                 query = std::move(result);
@@ -143,6 +154,110 @@ void Backend::poll_query() {
     }
 }
 
+void Backend::close_face_inputs() {
+    for (auto& [id, listener] : face_listeners_) listener.socket.reset();
+}
+
+void Backend::poll_face_inputs(Clock::time_point now) {
+    if (face_input_generation_ != runtime.face_input_generation()) {
+        close_face_inputs();
+        face_input_generation_ = runtime.face_input_generation();
+    }
+    for (const auto& id : runtime.take_face_input_changes()) {
+        if (const auto it = face_listeners_.find(id); it != face_listeners_.end()) {
+            it->second.socket.reset();
+            it->second.retry_after = {};
+        }
+    }
+
+    const auto& modules = runtime.modules();
+    std::map<uint16_t, std::size_t> port_counts;
+    std::erase_if(face_listeners_, [&](const auto& entry) {
+        const auto module = std::ranges::lower_bound(modules, entry.first, {}, &Module::id);
+        return module == modules.end() || module->id != entry.first || !module->enabled ||
+               !module->face_input || module->face_input->listen_port != entry.second.port;
+    });
+    for (const auto& module : modules)
+        if (module.enabled && module.face_input) ++port_counts[module.face_input->listen_port];
+
+    const bool can_receive = udp_ && !face_query_pending_ && runtime.accepts_face_input();
+    std::deque<const Module*> active;
+    for (const auto& module : modules) {
+        if (!module.enabled || !module.face_input) continue;
+        const auto port = module.face_input->listen_port;
+        auto& listener = face_listeners_[module.id];
+        listener.port = port;
+        const bool reserved = port == listen || port == target;
+        const bool duplicate = port_counts.at(port) > 1 && !listener.reserved;
+        if (reserved || duplicate) {
+            listener.socket.reset();
+            runtime.discard_face_input(module.id);
+            listener.error = std::string(reserved ? "OSC host port conflict: " : "Duplicate face input port: ") +
+                             std::to_string(port);
+            listener.retry_after = {};
+            continue;
+        }
+        // A configured owner keeps its port across pauses and avatar changes.
+        listener.reserved = true;
+        if (listener.retry_after == Clock::time_point{}) listener.error.clear();
+        if (!can_receive || !runtime.applies_to_avatar(module)) {
+            listener.socket.reset();
+            continue;
+        }
+        // After a stalled event loop, queued UDP samples cannot renew an expired source.
+        if (listener.socket && now - last_face_poll_ >= module.face_input->timeout)
+            listener.socket.reset();
+        if (!listener.socket && now >= listener.retry_after) {
+            try {
+                listener.socket = std::make_unique<UdpTransport>(port, target);
+                listener.error.clear();
+                listener.retry_after = {};
+            } catch (const std::runtime_error& e) {
+                listener.error = "Face input port " + std::to_string(port) + ": " + e.what();
+                listener.retry_after = now + 2s;
+            }
+        }
+        if (listener.socket) active.push_back(&module);
+    }
+
+    if (!active.empty()) {
+        const auto start = face_poll_start_ % active.size();
+        std::ranges::rotate(active, active.begin() + static_cast<std::ptrdiff_t>(start));
+        for (int budget = 128; budget && !active.empty();) {
+            const auto& module = *active.front();
+            active.pop_front();
+            auto& listener = face_listeners_.at(module.id);
+            std::optional<Bytes> packet;
+            try {
+                packet = listener.socket->receive();
+            } catch (const std::runtime_error& e) {
+                listener.socket.reset();
+                runtime.discard_face_input(module.id);
+                listener.error = "Face input port " + std::to_string(listener.port) + ": " + e.what();
+                listener.retry_after = now + 2s;
+            }
+            if (!packet) continue;
+            --budget;
+            const auto received_at = Clock::now();
+            for (const auto& frame : incoming_face_frames(*packet))
+                runtime.receive_face_frame(module.id, frame, received_at);
+            active.push_back(&module);
+        }
+        ++face_poll_start_;
+    }
+    last_face_poll_ = Clock::now();
+
+    std::vector<ModuleIssue> current_issues;
+    for (const auto& module : modules) {
+        if (const auto it = face_listeners_.find(module.id); it != face_listeners_.end() && !it->second.error.empty())
+            current_issues.push_back({module.path, it->second.error, false, ModuleIssueKind::face_input});
+    }
+    if (current_issues != face_input_issues_) {
+        face_input_issues_ = std::move(current_issues);
+        publish_catalog();
+    }
+}
+
 std::vector<std::string> Backend::subscriptions() const {
     std::set<std::string> paths;
     for (const auto& module : runtime.modules())
@@ -165,8 +280,10 @@ void Backend::publish_catalog() {
         modules.push_back({{"id", m.id}, {"name", m.name}, {"version", m.version},
                            {"enabled", m.enabled}, {"avatar_ids", m.avatar_ids}, {"path", utf8(m.path)}});
     auto issues = nlohmann::json::array();
-    for (const auto& i : runtime.issues())
-        issues.push_back({{"path", utf8(i.path)}, {"message", i.message}, {"retained", i.retained}});
+    for (const auto& i : this->issues()) {
+        auto& row = issues.emplace_back(nlohmann::json{{"path", utf8(i.path)}, {"message", i.message}, {"retained", i.retained}});
+        if (i.kind == ModuleIssueKind::face_input) row["kind"] = "face_input";
+    }
     nlohmann::json view = {{"schema", 1}, {"revision", catalog_revision}, {"modules", std::move(modules)},
                            {"issues", std::move(issues)}, {"error", catalog_error}};
     avatar_state_dirty_ = true;
@@ -253,6 +370,7 @@ void Backend::tick() {
             }
         }
         poll_query();
+        poll_face_inputs(Clock::now());
         report_avatar_state();
         if (udp_) {
             auto send_packet = [this](const Bytes& b) { send(b); };
@@ -269,6 +387,7 @@ void Backend::tick() {
             refresh_ = true;
         }
         receiver_.reset();
+        close_face_inputs();
         udp_.reset();
         listen = 0;
         bind_after_ = now + 2s;
@@ -278,6 +397,7 @@ void Backend::tick() {
 void Backend::shutdown() {
     if (closed_) return;
     closed_ = true;
+    close_face_inputs();
     if (udp_) {
         try { runtime.shutdown([this](const Bytes& b) { send(b); }); }
         catch (const std::exception& e) { socket_error = e.what(); }

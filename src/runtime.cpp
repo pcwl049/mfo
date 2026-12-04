@@ -9,6 +9,7 @@
 #include <set>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -64,11 +65,48 @@ void check_schema(const Json& json) {
         throw std::runtime_error("Unsupported schema version");
 }
 
+int bounded_integer(const Json& value, std::string_view name, int min, int max) {
+    if (value.is_number_unsigned()) {
+        const auto number = value.get<std::uint64_t>();
+        if (number <= static_cast<std::uint64_t>(max) && number >= static_cast<std::uint64_t>(std::max(min, 0)))
+            return static_cast<int>(number);
+    } else if (value.is_number_integer()) {
+        const auto number = value.get<std::int64_t>();
+        if (number >= min && number <= max) return static_cast<int>(number);
+    }
+    throw std::runtime_error(std::string(name) + " must be an integer in [" +
+                             std::to_string(min) + "," + std::to_string(max) + "]");
+}
+
+FaceInput parse_face_input(const Json& json) {
+    fields(json, {"listen_port", "channels", "priority", "timeout_ms"});
+    FaceInput input;
+    input.listen_port = static_cast<std::uint16_t>(bounded_integer(json.at("listen_port"), "listen_port", 1, 65535));
+    if (json.contains("priority")) input.priority = bounded_integer(json.at("priority"), "priority", -100000, 100000);
+    if (json.contains("timeout_ms"))
+        input.timeout = std::chrono::milliseconds(bounded_integer(json.at("timeout_ms"), "timeout_ms", 50, 5000));
+    const auto& channels = json.at("channels");
+    if (channels == "all") {
+        input.channels.set();
+    } else {
+        if (!channels.is_array() || channels.empty())
+            throw std::runtime_error("face_input channels must be a nonempty array or \"all\"");
+        for (const auto& item : channels) {
+            const auto& key = item.get_ref<const std::string&>();
+            const auto index = FaceMux::key_index(key);
+            if (index >= input.channels.size() || input.channels.test(index))
+                throw std::runtime_error("Unknown or repeated face key: " + key);
+            input.channels.set(index);
+        }
+    }
+    return input;
+}
+
 } // namespace
 
 Module parse_manifest(const fs::path& path) {
     const auto json = read_json(path);
-    fields(json, {"schema", "id", "name", "description", "enabled", "pending_validation", "routes", "version", "avatar_ids", "face_refresh_hz"});
+    fields(json, {"schema", "id", "name", "description", "enabled", "pending_validation", "routes", "version", "avatar_ids", "face_refresh_hz", "face_input"});
     check_schema(json);
     Module mod;
     mod.path = fs::absolute(path).lexically_normal();
@@ -94,6 +132,7 @@ Module parse_manifest(const fs::path& path) {
     mod.description = json.value("description", std::string{});
     mod.enabled = json.value("enabled", false);
     mod.pending_validation = json.value("pending_validation", false);
+    if (json.contains("face_input")) mod.face_input = parse_face_input(json.at("face_input"));
     const auto& routes = json.at("routes");
     if (!routes.is_array()) throw std::runtime_error("routes must be an array");
     std::set<std::string> face_keys;
@@ -118,12 +157,8 @@ Module parse_manifest(const fs::path& path) {
             }
             if (!FaceMux::valid_key(route.target) || !face_keys.insert(route.target).second)
                 throw std::runtime_error("Unknown or repeated face key: " + route.target);
-            if (item.contains("priority")) {
-                const auto& priority = item.at("priority");
-                if (!priority.is_number_integer() || priority < -100000 || priority > 100000)
-                    throw std::runtime_error("priority must be an integer in [-100000,100000]");
-                route.priority = priority.get<int>();
-            }
+            if (item.contains("priority"))
+                route.priority = bounded_integer(item.at("priority"), "priority", -100000, 100000);
         } else {
             fields(item, {"state", "osc", "label"});
             const auto& addr = route.target;
@@ -134,8 +169,10 @@ Module parse_manifest(const fs::path& path) {
         }
         mod.routes.push_back(std::move(route));
     }
-    if (mod.face_refresh_hz && face_keys.empty())
-        throw std::runtime_error("face_refresh_hz requires at least one face route");
+    if (mod.face_input && !face_keys.empty())
+        throw std::runtime_error("face_input cannot be combined with face routes");
+    if (mod.face_refresh_hz && face_keys.empty() && !mod.face_input)
+        throw std::runtime_error("face_refresh_hz requires a face route or face_input");
     return mod;
 }
 
@@ -278,16 +315,25 @@ bool Runtime::reload() {
     if (next == modules_ && issues == issues_) return false;
 
     // Metadata-only edits and unrelated diagnostics never replay OSC values.
-    auto keeps_bindings = [this](const auto& catalog, const Module& module) {
+    auto matching_module = [this](const auto& catalog, const Module& module) -> const Module* {
         const auto it = std::ranges::lower_bound(catalog, module.id, {}, &Module::id);
         return it != catalog.end() && it->id == module.id && it->enabled &&
-               it->path == module.path && it->routes == module.routes &&
-               applies_to_avatar(*it) == applies_to_avatar(module);
+               it->path == module.path && applies_to_avatar(*it) == applies_to_avatar(module) ? &*it : nullptr;
     };
-    for (const auto& old : modules_)
-        if (old.enabled && !keeps_bindings(next, old)) release(old);
-    for (const auto& module : next)
-        if (module.enabled && !keeps_bindings(modules_, module)) replay(module);
+    for (const auto& old : modules_) {
+        if (!old.enabled) continue;
+        const auto* replacement = matching_module(next, old);
+        if (!replacement || replacement->routes != old.routes) release(old);
+        if (old.face_input && (!replacement || replacement->face_input != old.face_input)) {
+            discard_face_input(old.id);
+            face_input_changes_.insert(old.id);
+        }
+    }
+    for (const auto& module : next) {
+        if (!module.enabled) continue;
+        const auto* previous_module = matching_module(modules_, module);
+        if (!previous_module || previous_module->routes != module.routes) replay(module);
+    }
     modules_ = std::move(next);
     issues_ = std::move(issues);
     ++revision_;
@@ -340,17 +386,72 @@ void Runtime::set_enabled(std::string_view id, bool enabled) {
     if (it->enabled == enabled) return;
     it->enabled = enabled;
     ++revision_;
-    if (enabled) replay(*it);
-    else release(*it);
+    if (enabled) {
+        replay(*it);
+    } else {
+        release(*it);
+        if (it->face_input) {
+            discard_face_input(it->id);
+            face_input_changes_.insert(it->id);
+        }
+    }
 }
 
 void Runtime::release(const Module& module) {
     for (auto& item : outgoing_) std::erase(item.owners, module.id);
     std::erase_if(outgoing_, [](const auto& item) { return item.owners.empty(); });
-    if (face_contributors_.erase(module.id)) {
-        face_.release(module.id);
-        face_dirty_ = !sent_face_.empty() || !face_contributors_.empty();
+    if (!module.face_input) release_face(module.id);
+}
+
+void Runtime::release_face(std::string_view id) {
+    const auto contributor = face_contributors_.find(id);
+    if (contributor == face_contributors_.end()) return;
+    face_.release(id);
+    face_contributors_.erase(contributor);
+    face_dirty_ = !sent_face_.empty() || !face_contributors_.empty();
+}
+
+void Runtime::receive_face_frame(std::string_view id, const FaceFrame& frame,
+                                 std::chrono::steady_clock::time_point now) {
+    if (!accepts_face_input()) return;
+    const auto module = std::ranges::lower_bound(modules_, id, {}, &Module::id);
+    if (module == modules_.end() || module->id != id || !module->enabled ||
+        !module->face_input || !applies_to_avatar(*module)) return;
+
+    const auto& input = *module->face_input;
+    face_deadlines_.insert_or_assign(module->id, now + input.timeout);
+    face_contributors_.insert(module->id);
+    face_.set(module->id, input.channels, input.priority, frame);
+    face_dirty_ = true;
+}
+
+void Runtime::discard_face_input(std::string_view id) {
+    const auto deadline = face_deadlines_.find(id);
+    if (deadline == face_deadlines_.end()) return;
+    release_face(id);
+    face_deadlines_.erase(deadline);
+}
+
+void Runtime::invalidate_face_inputs(bool target_changed) {
+    for (const auto& [id, deadline] : face_deadlines_) release_face(id);
+    face_deadlines_.clear();
+    ++face_input_generation_;
+    if (target_changed) {
+        sent_face_.clear();
+        face_dirty_ = !face_contributors_.empty();
     }
+}
+
+std::set<std::string> Runtime::take_face_input_changes() {
+    return std::exchange(face_input_changes_, {});
+}
+
+void Runtime::clear_face() {
+    for (const auto& id : face_contributors_) face_.release(id);
+    face_contributors_.clear();
+    face_deadlines_.clear();
+    ++face_input_generation_;
+    face_dirty_ = false;
 }
 
 void Runtime::replay(const Module& module) {
@@ -399,10 +500,8 @@ void Runtime::set_user_paused(bool paused) {
     // Pause only local output. Do not discard a confirmed peer, its avatar,
     // or observed feedback, and never replay already queued control samples.
     outgoing_.clear();
-    for (const auto& id : face_contributors_) face_.release(id);
-    face_contributors_.clear();
+    clear_face();
     sent_face_.clear();
-    face_dirty_ = false;
     std::erase_if(state_, [](const auto& entry) {
         return entry.first != "osc:/avatar/change" &&
                entry.first != "osc:/avatar/avatarfullfacetracking";
@@ -414,10 +513,8 @@ bool Runtime::applies_to_avatar(const Module& module) const {
 
 void Runtime::clear_avatar() {
     avatar_id_.clear();
-    for (const auto& id : face_contributors_) face_.release(id);
-    face_contributors_.clear();
+    clear_face();
     sent_face_.clear();
-    face_dirty_ = false;
     avatar_face_capable_ = false;
     state_.clear();
     parameters_.clear();
@@ -458,6 +555,7 @@ void Runtime::receive(const Message& msg) {
         if (!supported) return;
         if (avatar_face_capable_ != *supported) {
             sent_face_.clear();
+            if (!*supported) invalidate_face_inputs();
             face_dirty_ = face_dirty_ || !face_contributors_.empty();
             avatar_face_capable_ = *supported;
         }
@@ -467,6 +565,11 @@ void Runtime::receive(const Message& msg) {
 
 void Runtime::flush(const std::function<void(const Bytes&)>& send,
                     std::chrono::steady_clock::time_point now) {
+    std::erase_if(face_deadlines_, [&](const auto& deadline) {
+        if (now < deadline.second) return false;
+        release_face(deadline.first);
+        return true;
+    });
     if (output_suspended()) return;
     while (!outgoing_.empty()) {
         const auto& item = outgoing_.front();
@@ -498,9 +601,7 @@ void Runtime::flush(const std::function<void(const Bytes&)>& send,
 
 void Runtime::shutdown(const std::function<void(const Bytes&)>& send) {
     outgoing_.clear();
-    for (const auto& id : face_contributors_) face_.release(id);
-    face_contributors_.clear();
-    face_dirty_ = false;
+    clear_face();
     if (avatar_face_capable_ && !sent_face_.empty()) {
         auto neutral = face_.packet();
         if (sent_face_ != neutral) send(neutral);

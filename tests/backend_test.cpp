@@ -1,5 +1,6 @@
 #include <winsock2.h>
 #include "backend.hpp"
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <filesystem>
@@ -46,6 +47,96 @@ struct Fixture {
     }
     ~Fixture() { std::error_code ec; fs::remove_all(root, ec); }
 };
+
+// Construct the wire fixture independently from FaceMux and the face decoder.
+Bytes face_blob(std::uint8_t fill) {
+    constexpr std::string_view address = "/tracking/face/v1";
+    Bytes bytes(132, 0); // padded address (20), ",b" (4), length (4), 102 bytes + 2 pad
+    std::copy(address.begin(), address.end(), bytes.begin());
+    bytes[20] = ',';
+    bytes[21] = 'b';
+    bytes[27] = 102;
+    std::fill_n(bytes.begin() + 28, 102, fill);
+    return bytes;
+}
+
+void face_input_ports() {
+    Fixture fixture;
+    fixture.opts.smoke = true; // UDP only; OSCQuery advertisement is not under test.
+    UdpTransport peer(0);
+    fixture.opts.target = peer.local_port();
+    uint16_t jaw_port{}, eye_port{};
+    {
+        UdpTransport main(0), jaw(0), eye(0);
+        fixture.opts.listen = main.local_port();
+        jaw_port = jaw.local_port();
+        eye_port = eye.local_port();
+    }
+    auto add = [&](const char* id, uint16_t port, const char* key) {
+        std::ofstream(fixture.opts.modules / (std::string(id) + ".json")) <<
+            R"({"schema":1,"id":")" << id << R"(","name":")" << id <<
+            R"(","enabled":true,"routes":[],"face_input":{"listen_port":)" << port <<
+            R"(,"priority":10,"timeout_ms":500,"channels":[")" << key << R"("]}})";
+    };
+    add("jaw", jaw_port, "JawOpen");
+    add("eye", eye_port, "EyeClosedLeft");
+    add("conflict", fixture.opts.target, "TongueOut");
+    Backend app(fixture.opts);
+    app.tick();
+    check(app.listen == fixture.opts.listen && app.runtime.modules().size() == 3, "Face ports fixture failed to load");
+    const auto issues = app.issues();
+    check(issues.size() == 1 && issues.front().path.filename() == "conflict.json" &&
+          issues.front().kind == ModuleIssueKind::face_input && app.socket_error.empty(),
+          "Conflicting face input port affected the main transport or lacked a diagnostic");
+
+    auto send = [&](uint16_t port, const Bytes& packet) {
+        peer.set_target_port(port);
+        peer.send(packet);
+    };
+    send(jaw_port, face_blob(0xf1));
+    app.tick();
+    send(app.listen, encode("/avatar/avatarfullfacetracking", true));
+    until([&] { app.tick(); return app.runtime.state().contains("osc:/avatar/avatarfullfacetracking"); },
+          "Missing main-port face capability");
+    check(!peer.receive(), "A frame received before capability was replayed");
+    const auto before = app.sent;
+    // The marker fences the preceding blob on the main socket.
+    send(app.listen, face_blob(0xe2));
+    send(app.listen, encode("/marker", true));
+    until([&] { app.tick(); return app.runtime.state().contains("osc:/marker"); }, "Main-port marker was not consumed");
+    check(app.sent == before && !peer.receive() && !app.runtime.state().contains("osc:/tracking/face/v1"),
+          "Main input treated an anonymous face blob as module input");
+
+    // Identical sender and OSC address, different module ports and poison in all unowned slots.
+    constexpr size_t jaw = 28 + 36, eye = 28 + 9;
+    auto expected = face_blob(0);
+    expected[jaw] = 0xc7;
+    send(jaw_port, face_blob(0xc7));
+    std::optional<Bytes> out;
+    auto next = [&] { app.tick(); out = peer.receive(); return out.has_value(); };
+    until(next, "Jaw listener produced no frame");
+    check(*out == expected, "Jaw listener did not isolate its channel");
+    expected[eye] = 0x89;
+    send(eye_port, face_blob(0x89));
+    until(next, "Eye listener produced no frame");
+    check(*out == expected, "Same-address face inputs did not merge by listener port");
+
+    send(jaw_port, face_blob(0xf2));
+    app.set_user_paused(true);
+    app.set_user_paused(false);
+    app.tick();
+    check(!peer.receive(), "Socket queue survived a pause and resume between ticks");
+    expected = face_blob(0);
+    expected[eye] = 0x8a;
+    send(eye_port, face_blob(0x8a));
+    until(next, "Eye listener did not resume");
+    check(*out == expected, "Resume replayed an old module claim or datagram");
+
+    send(jaw_port, face_blob(0xf3));
+    std::this_thread::sleep_for(550ms);
+    until(next, "Expired face input produced no release frame");
+    check(*out == face_blob(0), "A queued datagram renewed a source after the event loop stalled");
+}
 
 void udp_collision() {
     Fixture fixture;
@@ -110,17 +201,51 @@ struct QueryServer {
         }
     }
 
-    void respond(std::string name, uint16_t osc, const auto& tick, const auto& delay_last) {
+    void respond(std::string name, uint16_t osc, const auto& tick, const auto& delay_last, bool capable = false) {
         const auto nop = [] {};
         reply("/?HOST_INFO", "{\"NAME\":\"" + name + "\",\"OSC_PORT\":" + std::to_string(osc) + "}", tick, nop);
         reply("/avatar/change?VALUE", "{\"VALUE\":[\"" + name + "\"]}", tick, nop);
         reply("/avatar/parameters",
               R"({"FULL_PATH":"/avatar/parameters","CONTENTS":{"Level":{"FULL_PATH":"/avatar/parameters/Level","TYPE":"f","VALUE":[0.3]}}})",
               tick, nop);
-        reply("/avatar/avatarfullfacetracking?VALUE", R"({"VALUE":[false]})", tick, nop);
+        reply("/avatar/avatarfullfacetracking?VALUE", capable ? R"({"VALUE":[true]})" : R"({"VALUE":[false]})", tick, nop);
         reply("/avatar/change?VALUE", "{\"VALUE\":[\"" + name + "\"]}", tick, delay_last);
     }
 };
+
+void face_input_moves_on_first_query() {
+    Fixture fixture;
+    UdpTransport previous(0), current(0), tracker(0);
+    QueryServer http;
+    fixture.opts.target = previous.local_port();
+    fixture.opts.query_port = http.port;
+    fixture.opts.discover = true;
+    uint16_t input_port{};
+    {
+        UdpTransport input(0);
+        input_port = input.local_port();
+    }
+    std::ofstream(fixture.opts.modules / "tracker.json") <<
+        R"({"schema":1,"id":"tracker","name":"Tracker","enabled":true,"routes":[],"face_refresh_hz":30,)"
+        R"("face_input":{"channels":"all","timeout_ms":5000,"listen_port":)" << input_port << "}}";
+    Backend app(fixture.opts);
+    app.tick();
+    previous.set_target_port(app.listen);
+    previous.send(encode("/avatar/avatarfullfacetracking", true));
+    until([&] { app.tick(); return app.runtime.accepts_face_input(); }, "Missing initial capability");
+    tracker.set_target_port(input_port);
+    tracker.send(face_blob(123));
+    until([&] { app.tick(); return previous.receive() == face_blob(123); }, "Initial destination received no face input");
+
+    http.respond("", current.local_port(), [&] { app.tick(); }, [] {}, true);
+    until([&] { app.tick(); return app.target == current.local_port(); }, "First query did not move the destination");
+    check(!current.receive(), "First query transferred an old face packet to the discovered target");
+    bool refreshed = false;
+    app.runtime.flush([&](const Bytes&) { refreshed = true; }, std::chrono::steady_clock::now() + 40ms);
+    check(!refreshed, "First query preserved a face claim on the new destination");
+    tracker.send(face_blob(77));
+    until([&] { app.tick(); return current.receive() == face_blob(77); }, "Fresh face frame did not reach the discovered target");
+}
 
 void late_attach_and_restart() {
     Fixture fixture;
@@ -244,6 +369,13 @@ void delayed_query() {
 }
 
 int main() {
-    try { udp_collision(); delayed_query(); late_attach_and_restart(); confirmed_peer_moves_on_avatar_change(); }
+    try {
+        udp_collision();
+        face_input_ports();
+        face_input_moves_on_first_query();
+        delayed_query();
+        late_attach_and_restart();
+        confirmed_peer_moves_on_avatar_change();
+    }
     catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

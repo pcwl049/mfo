@@ -7,11 +7,12 @@
 namespace host {
 namespace incoming_detail {
 
-inline bool unpack(std::span<const uint8_t> packet, unsigned depth, std::vector<Message>& out) {
+template<class T>
+bool unpack(std::span<const uint8_t> packet, unsigned depth, std::vector<T>& out,
+            std::optional<T> (*decode_leaf)(std::span<const uint8_t>)) {
     if (packet.empty() || packet.size() % 4 != 0) return false;
     if (packet.front() == '/') {
-        // VRChat also emits OSC types outside our scalar state bus.
-        if (auto message = decode(packet)) out.push_back(std::move(*message));
+        if (auto message = decode_leaf(packet)) out.push_back(std::move(*message));
         return true;
     }
     constexpr std::array<uint8_t, 8> marker{'#', 'b', 'u', 'n', 'd', 'l', 'e', 0};
@@ -25,20 +26,29 @@ inline bool unpack(std::span<const uint8_t> packet, unsigned depth, std::vector<
         uint32_t length = 0;
         for (auto byte : packet.first(4)) length = (length << 8) | byte;
         packet = packet.subspan(4);
-        if (length == 0 || length > packet.size() || !unpack(packet.first(length), depth + 1, out))
+        if (length == 0 || length > packet.size() || !unpack(packet.first(length), depth + 1, out, decode_leaf))
             return false;
         packet = packet.subspan(length);
     }
     return true;
 }
 
+template<class T>
+std::vector<T> collect(std::span<const uint8_t> datagram, std::optional<T> (*decode_leaf)(std::span<const uint8_t>)) {
+    std::vector<T> result;
+    // A broken bundle envelope invalidates its already-parsed prefix too.
+    if (datagram.size() <= 65507 && unpack(datagram, 0, result, decode_leaf)) return result;
+    return {};
+}
+
 } // namespace incoming_detail
 
 inline std::vector<Message> incoming_messages(std::span<const uint8_t> datagram) {
-    std::vector<Message> result;
-    // A broken bundle envelope invalidates its already-parsed prefix too.
-    if (datagram.size() <= 65507 && incoming_detail::unpack(datagram, 0, result)) return result;
-    return {};
+    return incoming_detail::collect(datagram, decode);
+}
+
+inline std::vector<FaceFrame> incoming_face_frames(std::span<const uint8_t> datagram) {
+    return incoming_detail::collect(datagram, decode_face_frame);
 }
 
 } // namespace host

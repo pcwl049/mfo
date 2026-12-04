@@ -113,7 +113,7 @@ constexpr std::array face_keys = std::to_array<std::string_view>({
     "NeckFlexRight",
     "NeckFlexLeft",
 });
-static_assert(face_keys.size() == 102);
+static_assert(face_keys.size() == face_channel_count);
 
 void pad(Bytes& bytes) {
     while (bytes.size() % 4 != 0) bytes.push_back(0);
@@ -190,6 +190,23 @@ std::optional<Message> decode(std::span<const std::uint8_t> bytes) {
     return message;
 }
 
+std::optional<FaceFrame> decode_face_frame(std::span<const std::uint8_t> bytes) {
+    const auto address = read_text(bytes);
+    if (!address || *address != face_address) return {};
+    const auto tag = read_text(bytes);
+    constexpr auto padding = (4 - face_channel_count % 4) % 4;
+    if (!tag || *tag != ",b" || bytes.size() != 4 + face_channel_count + padding) return {};
+
+    std::uint32_t length = 0;
+    for (auto byte : bytes.first(4)) length = (length << 8) | byte;
+    if (length != face_channel_count ||
+        std::ranges::any_of(bytes.last(padding), [](auto byte) { return byte != 0; })) return {};
+
+    FaceFrame frame;
+    std::ranges::copy(bytes.subspan(4, face_channel_count), frame.begin());
+    return frame;
+}
+
 std::size_t FaceMux::key_index(std::string_view key) {
     return static_cast<std::size_t>(std::find(face_keys.begin(), face_keys.end(), key) - face_keys.begin());
 }
@@ -204,6 +221,12 @@ void FaceMux::set(std::string module, std::string key, int priority, std::uint8_
     if (module.empty()) throw std::invalid_argument("Missing module ID");
     auto& channel = channels_[static_cast<std::size_t>(it - face_keys.begin())];
     channel.insert_or_assign(std::move(module), Claim{priority, value});
+}
+
+void FaceMux::set(const std::string& module, const FaceChannelMask& mask, int priority, const FaceFrame& frame) {
+    for (std::size_t i = 0; i < channels_.size(); ++i) {
+        if (mask.test(i)) channels_[i].insert_or_assign(module, Claim{priority, frame[i]});
+    }
 }
 
 void FaceMux::release(std::string_view module) {

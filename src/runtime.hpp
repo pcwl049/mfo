@@ -21,12 +21,20 @@ struct Route {
     bool toggle = false;
     bool operator==(const Route&) const = default;
 };
+struct FaceInput {
+    std::uint16_t listen_port{};
+    FaceChannelMask channels;
+    int priority{};
+    std::chrono::milliseconds timeout{500};
+    bool operator==(const FaceInput&) const = default;
+};
 struct Module {
     std::filesystem::path path;
     std::string id, name, description, version;
     bool enabled = false;
     bool pending_validation = false;
     int face_refresh_hz = 0;
+    std::optional<FaceInput> face_input;
     std::vector<Route> routes;
     std::vector<std::string> avatar_ids;
     bool operator==(const Module&) const = default;
@@ -34,10 +42,12 @@ struct Module {
 
 Module parse_manifest(const std::filesystem::path& path);
 
+enum class ModuleIssueKind { manifest, face_input };
 struct ModuleIssue {
     std::filesystem::path path;
     std::string message;
     bool retained;
+    ModuleIssueKind kind = ModuleIssueKind::manifest;
     bool operator==(const ModuleIssue&) const = default;
 };
 
@@ -56,6 +66,13 @@ public:
     void set_enabled(std::string_view id, bool enabled);
     bool publish(std::string_view key, Value value);
     void receive(const Message& message);
+    void receive_face_frame(std::string_view id, const FaceFrame& frame,
+                            std::chrono::steady_clock::time_point now);
+    void discard_face_input(std::string_view id);
+    void invalidate_face_inputs(bool target_changed = false);
+    bool accepts_face_input() const noexcept { return avatar_face_capable_ && !output_suspended(); }
+    uint64_t face_input_generation() const noexcept { return face_input_generation_; }
+    std::set<std::string> take_face_input_changes();
     const Value* observed_parameter(std::string_view address) const;
     void observe_parameter(std::string_view address, Value value);
     void clear_avatar();
@@ -72,6 +89,8 @@ public:
 private:
     void replay(const Module& module);
     void release(const Module& module);
+    void release_face(std::string_view id);
+    void clear_face();
     uint64_t revision_{};
     void update(std::string_view key, Value value, std::string_view source_address);
     void route(const Module& module, const Route& binding, const Value& value,
@@ -95,7 +114,10 @@ private:
     std::deque<Outgoing> outgoing_;
     std::map<std::string, Parameter, std::less<>> parameters_;
     FaceMux face_;
-    std::set<std::string> face_contributors_;
+    std::set<std::string, std::less<>> face_contributors_;
+    std::map<std::string, std::chrono::steady_clock::time_point, std::less<>> face_deadlines_;
+    std::set<std::string> face_input_changes_;
+    uint64_t face_input_generation_{};
     Bytes sent_face_;
     std::chrono::steady_clock::time_point last_face_sent_{};
     bool face_dirty_ = false;

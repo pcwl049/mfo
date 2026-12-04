@@ -323,7 +323,7 @@ struct Frame {
         std::lock_guard lock(mutex);
         Frame f;
         f.modules = b.runtime.modules();
-        f.issues = b.runtime.issues();
+        f.issues = b.issues();
         f.states = b.runtime.state();
         f.suspended = b.runtime.output_suspended();
         f.user_pause = b.user_paused();
@@ -1135,11 +1135,12 @@ struct HostUi::Impl {
         auto pt = [&](float x, float y) { return at(c, x * co - y * si, x * si + y * co); };
         line(pt(-2, -4.5f), pt(2.5f, 0), blend(mute, fg, hv), 1.5f);
         line(pt(2.5f, 0), pt(-2, 4.5f), blend(mute, fg, hv), 1.5f);
-        text_mid(p, H, 40.f, "高级详情 · 路由与清单管理（" + std::to_string(mod.routes.size()) + " 项）", 14, fg, w - 54.f);
+        const auto route_count = mod.routes.size() + mod.face_input.has_value();
+        text_mid(p, H, 40.f, "高级详情 · 路由与清单管理（" + std::to_string(route_count) + " 项）", 14, fg, w - 54.f);
         finish(p, H);
         if (t < 0.002f) return;
 
-        const float ht = std::clamp(206.f + 32.f * mod.routes.size() + 20.f * mod.avatar_ids.size(), 215.f, 400.f);
+        const float ht = std::clamp(206.f + 32.f * route_count + 20.f * mod.avatar_ids.size(), 215.f, 400.f);
         G::PushStyleVar(ImGuiStyleVar_WindowPadding, wh(18, 14));
         G::PushStyleColor(ImGuiCol_ChildBg, panel);
         G::BeginChild("mapping", wh(w, std::max(1.f, ht * t)), ImGuiChildFlags_AlwaysUseWindowPadding);
@@ -1165,11 +1166,23 @@ struct HostUi::Impl {
             confirm_remove = mod.id;
         }
         gap(6);
-        if (!mod.routes.empty() && G::BeginTable("routes", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH)) {
+        if (route_count && G::BeginTable("routes", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH)) {
             G::TableSetupColumn("来源", ImGuiTableColumnFlags_WidthStretch, 0.34f);
             G::TableSetupColumn("目标", ImGuiTableColumnFlags_WidthStretch, 0.46f);
             G::TableSetupColumn("路由", ImGuiTableColumnFlags_WidthStretch, 0.20f);
             G::TableHeadersRow();
+            if (const auto& input = mod.face_input) {
+                G::TableNextRow();
+                G::TableNextColumn();
+                const auto endpoint = "127.0.0.1:" + std::to_string(input->listen_port);
+                G::TextUnformatted(endpoint.c_str());
+                G::TableNextColumn();
+                G::TextUnformatted(face_address.data(), face_address.data() + face_address.size());
+                G::TableNextColumn();
+                const auto kind = "Blob · P" + std::to_string(input->priority);
+                G::TextUnformatted(kind.c_str());
+                tips.offer("输入超时 " + std::to_string(input->timeout.count()) + " ms");
+            }
             for (auto& r : mod.routes) {
                 G::TableNextRow();
                 G::TableNextColumn();
@@ -1183,19 +1196,19 @@ struct HostUi::Impl {
                 G::TextUnformatted(k.c_str());
             }
             G::EndTable();
-        } else if (mod.routes.empty()) {
+        } else if (!route_count) {
             paragraph("清单未声明路由。", mute, 13);
         }
-        std::array<bool, 102> claimed{};
+        auto claimed = mod.face_input ? mod.face_input->channels : FaceChannelMask{};
         for (const auto& r : mod.routes)
             if (r.kind == RouteKind::face) {
                 auto i = FaceMux::key_index(r.target);
                 if (i < claimed.size()) claimed[i] = true;
             }
-        auto count = std::count(claimed.begin(), claimed.end(), true);
+        const auto count = claimed.count();
         if (count) {
             gap(6);
-            paragraph("Face 通道声明  " + std::to_string(count) + " / 102", fg, 14);
+            paragraph("Face 通道声明  " + std::to_string(count) + " / " + std::to_string(face_channel_count), fg, 14);
             auto q = pos();
             float pitch = width() / 34.f;
             for (size_t i = 0; i < claimed.size(); i++)
@@ -1416,9 +1429,12 @@ struct HostUi::Impl {
             paragraph("插件目录", fg, 17);
             paragraph(pathstr(o.modules), mute, 13);
             if (!f.catalog.empty()) paragraph(f.catalog, red, 13);
-            for (const auto& i : f.issues)
-                paragraph(pathstr(i.path.filename()) + " · " + (i.retained ? "保留上个有效版本" : "未加载") + " · " + i.message,
+            for (const auto& i : f.issues) {
+                const auto status = i.kind == ModuleIssueKind::face_input ? "面捕输入异常" :
+                                    (i.retained ? "保留上个有效版本" : "未加载");
+                paragraph(pathstr(i.path.filename()) + " · " + status + " · " + i.message,
                           amber, 13);
+            }
         }
         gap(16);
         {

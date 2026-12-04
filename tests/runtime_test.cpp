@@ -418,6 +418,69 @@ void face_initials_and_refresh() {
     check(packets.size() == 6, "New avatar inherited face output permission");
 }
 
+void face_input_leases() {
+    using namespace std::chrono_literals;
+    Fixture files;
+    files.add("low.json", R"({"schema":1,"id":"low","name":"Low","enabled":true,"routes":[],
+        "face_input":{"listen_port":9101,"channels":"all"}})");
+    auto high_manifest = nlohmann::json::parse(R"({"schema":1,"id":"high","name":"High","enabled":true,
+        "face_refresh_hz":20,"routes":[{"state":"osc:/ordinary","osc":"/relay"}],
+        "face_input":{"listen_port":9102,"channels":["JawOpen"],"priority":5,"timeout_ms":100}})");
+    files.add("high.json", high_manifest.dump());
+    Runtime app;
+    app.load(files.modules, files.config);
+    check(app.issues().empty(), "Valid face inputs were rejected");
+
+    const auto start = std::chrono::steady_clock::time_point{} + 1s;
+    auto flush = [&](auto offset) {
+        std::vector<Bytes> packets;
+        app.flush([&](const Bytes& packet) { packets.push_back(packet); }, start + offset);
+        return packets;
+    };
+    constexpr std::size_t jaw = 36, eye = 9;
+    FaceFrame high{}, low{};
+    high[eye] = 255;
+    low[eye] = 17;
+    low[jaw] = 42;
+    app.receive_face_frame("high", high, start);
+    app.receive({"/avatar/avatarfullfacetracking", true});
+    check(flush(0ms).empty(), "Face input before capability was retained");
+    app.receive_face_frame("low", low, start);
+    app.receive_face_frame("high", high, start);
+    auto masked = FaceMux{}.packet();
+    masked[28 + eye] = 17;
+    check(flush(0ms) == std::vector<Bytes>{masked}, "Input mask or explicit zero lost");
+    check(flush(50ms) == std::vector<Bytes>{masked}, "Valid face contributor did not refresh");
+
+    app.receive_face_frame("high", high, start + 80ms);
+    check(flush(100ms) == std::vector<Bytes>{masked}, "Identical frame did not renew the lease");
+    low[jaw] = 63;
+    app.receive_face_frame("low", low, start + 130ms);
+    check(flush(130ms).empty(), "Shadowed value interrupted the winner");
+    check(flush(179ms) == std::vector<Bytes>{masked}, "Face input expired early");
+    auto fallback = masked;
+    fallback[28 + jaw] = 63;
+    app.receive({"/ordinary", true});
+    check(flush(180ms) == std::vector<Bytes>{encode("/relay", true), fallback},
+          "Exact expiry lost the pending OSC route or the latest backup value");
+    check(flush(629ms).empty(), "Expired face source kept refreshing");
+    const auto neutral = FaceMux{}.packet();
+    check(flush(630ms) == std::vector<Bytes>{neutral} && flush(700ms).empty(),
+          "Final timeout did not neutralize once and stop");
+
+    high[jaw] = 99;
+    app.receive_face_frame("high", high, start + 710ms);
+    const auto reacquired = flush(710ms);
+    check(reacquired.size() == 1 && reacquired.front()[28 + jaw] == 99, "Fresh frame did not reacquire its channel");
+    high_manifest["face_input"]["timeout_ms"] = 150;
+    files.add("high.json", high_manifest.dump());
+    check(app.reload() && flush(711ms) == std::vector<Bytes>{neutral}, "Face-only hot edit retained a lease or replayed OSC");
+    app.set_enabled("high", false);
+    app.set_enabled("high", true);
+    check(flush(712ms) == std::vector<Bytes>{encode("/relay", true)},
+          "Re-enable must replay only the existing scalar route");
+}
+
 void validation() {
     Fixture files;
     files.add("good.json", R"({"schema":1,"id":"a","name":"Good","enabled":true,"routes":[]})");
@@ -443,6 +506,19 @@ void validation() {
           "Unknown semantic key accepted");
     check(rejects(R"({"schema":1,"id":"b","name":"Reserved","routes":[{"state":"x","osc":")" +
                   std::string(face_address) + R"("}]})"), "Generic module can bypass multiplexer");
+    const std::string prefix = R"({"schema":1,"id":"b","name":"Face","face_input":)";
+    for (const auto* input : {
+             R"({"listen_port":0,"channels":"all"})",
+             R"({"listen_port":65536,"channels":"all"})",
+             R"({"listen_port":9102,"channels":[]})",
+             R"({"listen_port":9102,"channels":["JawOpen","JawOpen"]})",
+             R"({"listen_port":9102,"channels":["Voice"]})",
+             R"({"listen_port":9102,"channels":"all","priority":18446744073709551615})",
+             R"({"listen_port":9102,"channels":"all","timeout_ms":49})"}) {
+        check(rejects(prefix + input + R"(,"routes":[]})"), "Invalid face input accepted");
+    }
+    check(rejects(prefix + R"({"listen_port":9102,"channels":"all"},"routes":[{"state":"x","face":"JawOpen"}]})"),
+          "Module mixed two face input kinds");
 }
 } // namespace
 
@@ -451,6 +527,7 @@ int main() {
         routing_and_lifecycle();
         validation();
         face_initials_and_refresh();
+        face_input_leases();
         player_parameter_priority();
         user_pause_independent_of_peer_safety();
         avatar_scope();

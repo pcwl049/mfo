@@ -20,7 +20,7 @@ int main() {
         auto options = host::options();
         host::Backend backend(options);
         std::string previous;
-        std::optional<uint64_t> reported_catalog;
+        std::vector<host::ModuleIssue> reported_issues;
         do {
             backend.tick();
             std::string status = "UDP " + std::to_string(backend.listen) + " -> " + std::to_string(backend.target)
@@ -29,12 +29,15 @@ int main() {
                 + " | catalog " + std::to_string(backend.catalog_revision);
             if (!backend.socket_error.empty()) status += " | " + backend.socket_error;
             if (!backend.catalog_error.empty()) status += " | " + backend.catalog_error;
-            if (reported_catalog != backend.catalog_revision) {
-                reported_catalog = backend.catalog_revision;
-                for (const auto& issue : backend.runtime.issues()) {
+            auto issues = backend.issues();
+            if (reported_issues != issues) {
+                reported_issues = std::move(issues);
+                for (const auto& issue : reported_issues) {
                     auto path = issue.path.u8string();
-                    std::cerr << reinterpret_cast<const char*>(path.c_str()) << ": " << issue.message
-                              << (issue.retained ? " (using last valid version)" : " (not loaded)") << '\n';
+                    std::cerr << reinterpret_cast<const char*>(path.c_str()) << ": " << issue.message;
+                    if (issue.kind == host::ModuleIssueKind::manifest)
+                        std::cerr << (issue.retained ? " (using last valid version)" : " (not loaded)");
+                    std::cerr << '\n';
                 }
             }
             if (previous != status) { std::cout << status << std::endl; previous = std::move(status); }

@@ -29,6 +29,7 @@ public:
     uint64_t sent{}, received{}, catalog_revision{};
     uint16_t http_port() const;
     std::string receiver_status() const;
+    std::vector<ModuleIssue> issues() const;
 private:
     using Clock = std::chrono::steady_clock;
     Options options_;
@@ -43,6 +44,21 @@ private:
     uint16_t requested_http_{};
     bool closed_{}, refresh_{};
     void bind();
+    struct FaceListener {
+        uint16_t port{};
+        bool reserved{};
+        std::unique_ptr<UdpTransport> socket;
+        Clock::time_point retry_after{};
+        std::string error;
+    };
+    std::map<std::string, FaceListener, std::less<>> face_listeners_;
+    std::vector<ModuleIssue> face_input_issues_;
+    uint64_t face_input_generation_{};
+    std::size_t face_poll_start_{};
+    Clock::time_point last_face_poll_{};
+    bool face_query_pending_{};
+    void poll_face_inputs(Clock::time_point now);
+    void close_face_inputs();
     void publish_catalog();
     void report_avatar_state();
     std::map<std::string, Value> udp_during_query_;
