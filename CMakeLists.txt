@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.26)
-project(VRChatOscHost VERSION 0.4.1 LANGUAGES C CXX)
+project(VRChatOscHost VERSION 0.4.2 LANGUAGES C CXX)
 if(NOT WIN32 OR NOT MSVC)
   message(FATAL_ERROR "This host requires Windows and MSVC.")
 endif()

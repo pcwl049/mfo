@@ -154,6 +154,57 @@ void late_attach_and_restart() {
           !std::get<bool>(app.runtime.state().at(capability)), "Old state survived endpoint restart");
 }
 
+void confirmed_peer_moves_on_avatar_change() {
+    Fixture fixture;
+    fixture.add_relay();
+    UdpTransport previous(0), current(0);
+    fixture.opts.target = previous.local_port();
+    QueryServer http;
+    Backend app(fixture.opts);
+    app.tick();
+    previous.set_target_port(app.listen);
+    current.set_target_port(app.listen);
+    const auto tick = [&] { app.tick(); };
+    app.query_endpoint(http.port);
+    http.respond("A", previous.local_port(), tick, [] {});
+    until([&] { tick(); return !app.querying && app.avatar == "A"; }, "Missing initial known peer");
+    app.runtime.publish("old_state", true);
+    previous.send(encode("/avatar/change", std::string("A")));
+    http.respond("A", previous.local_port(), tick, [&] {
+        current.send(encode("/avatar/change", std::string("B")));
+        current.send(encode("/input", true));
+        current.send(encode("/avatar/parameters/Level", 0.8f));
+        current.send(encode("/avatar/avatarfullfacetracking", true));
+        until([&] { tick(); return app.runtime.state().contains("osc:/avatar/avatarfullfacetracking"); },
+              "Missing current-avatar feedback during handover");
+        check(app.avatar == "B" && !previous.receive(), "New avatar intent leaked to previous port");
+    });
+    // Even a query started after B was announced can reach a lagging old HTTP service.
+    http.respond("A", previous.local_port(), tick, [] {});
+    until([&] { tick(); return !app.querying; }, "Stale peer query did not finish");
+    check(app.avatar == "B", "A fresh read of the wrong endpoint restored the old avatar");
+    check(!app.runtime.publish("ui-during-transition", true) && !app.runtime.state().contains("ui-during-transition"),
+          "Pending UI action was queued");
+    auto received = app.received;
+    current.send(encode("/input", false));
+    until([&] { tick(); return app.received != received; }, "Retry-window input missing");
+    check(!previous.receive(), "Mismatched query unlocked old UDP destination");
+    http.respond("B", current.local_port(), tick, [] {});
+    until([&] { tick(); return !app.querying && app.target == current.local_port(); }, "New peer unconfirmed");
+    auto observed = app.runtime.observed_parameter("/avatar/parameters/Level");
+    check(observed && *observed == Value{0.8f} &&
+          std::get<bool>(app.runtime.state().at("osc:/avatar/avatarfullfacetracking")),
+          "Port change overwrote current-avatar feedback or capability captured before the fresh query");
+    check(!app.runtime.state().contains("old_state"), "Previous avatar state migrated to new peer");
+    check(!current.receive() && !previous.receive(), "Pre-confirmation command was replayed after handover");
+    check(app.runtime.publish("ui-during-transition", true) && app.runtime.state().at("ui-during-transition") == Value{true},
+          "Fresh UI action rejected after confirmation");
+    current.send(encode("/input", true));
+    std::optional<Bytes> packet;
+    until([&] { tick(); packet = current.receive(); return packet.has_value(); }, "Confirmed peer lost new intent");
+    check(*packet == encode("/output", true) && !previous.receive(), "Fresh intent reached the wrong peer");
+}
+
 void delayed_query() {
     Fixture fixture;
     fixture.add_relay();
@@ -193,6 +244,6 @@ void delayed_query() {
 }
 
 int main() {
-    try { udp_collision(); delayed_query(); late_attach_and_restart(); }
+    try { udp_collision(); delayed_query(); late_attach_and_restart(); confirmed_peer_moves_on_avatar_change(); }
     catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

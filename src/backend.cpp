@@ -65,7 +65,17 @@ void Backend::poll_query() {
                     throw std::runtime_error("OSCQuery endpoint points to this host");
                 const bool new_endpoint = query.http_port &&
                     (target != result.osc_port || query.http_port != result.http_port);
-                if (new_endpoint || (result.avatar_id && avatar != *result.avatar_id)) {
+                const bool confirming_avatar = runtime.output_suspended() && !avatar.empty();
+                // Some clients never expose avatar IDs through OSCQuery. A fresh read
+                // can reconfirm their exact existing endpoint, but cannot prove a move.
+                const bool same_anonymous_peer = !result.avatar_id && !query.avatar_id &&
+                                                 query.http_port && !new_endpoint;
+                if (confirming_avatar && result.avatar_id != avatar && !same_anonymous_peer)
+                    throw std::runtime_error("Waiting for OSCQuery to confirm the current avatar");
+                // A live switch already cleared the previous avatar. Its fresh
+                // feedback belongs to this confirmed identity, even if the port moved.
+                const bool live_face = confirming_avatar && runtime.state().contains("osc:/avatar/avatarfullfacetracking");
+                if (!confirming_avatar && (new_endpoint || (result.avatar_id && avatar != *result.avatar_id))) {
                     // On first attachment a live UDP capability can arrive before
                     // HTTP supplies the avatar ID. Preserve the newer observation
                     // only for this same endpoint, never across an endpoint change.
@@ -90,11 +100,12 @@ void Backend::poll_query() {
                 }
                 target = result.osc_port;
                 if (udp_) udp_->set_target_port(target);
-                if (result.full_face_tracking && pending_revision_ == capability_revision_)
+                if (!live_face && result.full_face_tracking && pending_revision_ == capability_revision_)
                     runtime.receive({"/avatar/avatarfullfacetracking", *result.full_face_tracking});
                 // These reads predate any UDP feedback received during this query.
                 for (const auto& [address, value] : result.parameter_values)
                     if (!udp_during_query_.contains(address)) runtime.observe_parameter(address, value);
+                runtime.set_output_suspended(false);
                 avatar_state_dirty_ = true;
                 missed_queries_ = 0;
                 query = std::move(result);
@@ -106,7 +117,9 @@ void Backend::poll_query() {
                 // A single missed HTTP reply can coincide with an avatar load.
                 // Keep a live UDP session; retire a silent, previously discovered endpoint.
                 if (query.http_port && ++missed_queries_ >= 2 && now - last_udp_ >= 10s) {
+                    runtime.set_output_suspended(true);
                     reset_avatar("");
+                    udp_during_query_.clear();
                     query = {};
                     target = options_.target;
                     if (udp_) udp_->set_target_port(target);
@@ -118,7 +131,7 @@ void Backend::poll_query() {
     }
     if (!querying && (refresh_ || now >= query_after_)) {
         refresh_ = false;
-        udp_during_query_.clear();
+        if (!runtime.output_suspended()) udp_during_query_.clear();
         pending_generation_ = generation_;
         pending_revision_ = capability_revision_;
         try {
@@ -219,18 +232,22 @@ void Backend::tick() {
                 for (const auto& msg : incoming_messages(*bytes)) {
                     if (msg.address == "/avatar/change") {
                         if (auto id = std::get_if<std::string>(&msg.value)) {
+                            if (options_.discover && query.http_port) runtime.set_output_suspended(true);
+                            if (runtime.output_suspended()) query_status = "正在确认新头像的 OSC 端口，请在完成后重试操作";
+                            udp_during_query_.clear();
                             reset_avatar(*id);
                             refresh_ = true;
                         }
                     } else {
                         if (msg.address.starts_with("/avatar/parameters/")) {
-                            if (querying) udp_during_query_.insert_or_assign(msg.address, msg.value);
+                            if (querying || runtime.output_suspended()) udp_during_query_.insert_or_assign(msg.address, msg.value);
                             auto* known = runtime.observed_parameter(msg.address);
                             if (!known || *known != msg.value) avatar_state_dirty_ = true;
                         }
+                        const bool capability = msg.address == "/avatar/avatarfullfacetracking" &&
+                                                std::holds_alternative<bool>(msg.value);
                         runtime.receive(msg);
-                        if (msg.address == "/avatar/avatarfullfacetracking" && std::holds_alternative<bool>(msg.value))
-                            ++capability_revision_;
+                        if (capability) ++capability_revision_;
                     }
                 }
             }
@@ -244,6 +261,8 @@ void Backend::tick() {
     } catch (const std::exception& e) {
         socket_error = e.what();
         if (udp_) {
+            if (options_.discover && query.http_port) runtime.set_output_suspended(true);
+            udp_during_query_.clear();
             reset_avatar("");
             query = {};
             target = options_.target;

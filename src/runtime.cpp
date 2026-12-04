@@ -276,6 +276,7 @@ bool Runtime::reload() {
 
 void Runtime::route(const Module& module, const Route& binding, const Value& value,
                     std::string_view source_address) {
+    if (output_suspended_) return;
     if (binding.kind == RouteKind::osc) {
         if (binding.target == source_address) return;
         if (!player_parameter(binding.target)) {
@@ -355,7 +356,16 @@ void Runtime::update(std::string_view key, Value value, std::string_view source_
     }
 }
 
-void Runtime::publish(std::string_view key, Value value) { update(key, std::move(value), {}); }
+bool Runtime::publish(std::string_view key, Value value) {
+    if (output_suspended_) return false;
+    update(key, std::move(value), {});
+    return true;
+}
+
+void Runtime::set_output_suspended(bool suspended) {
+    if (suspended && !output_suspended_) clear_avatar();
+    output_suspended_ = suspended;
+}
 bool Runtime::applies_to_avatar(const Module& module) const {
     return module.avatar_ids.empty() || std::ranges::contains(module.avatar_ids, avatar_id_);
 }
@@ -385,6 +395,12 @@ void Runtime::observe_parameter(std::string_view address, Value value) {
 }
 
 void Runtime::receive(const Message& msg) {
+    if (output_suspended_ && msg.address != "/avatar/change" && msg.address != "/avatar/avatarfullfacetracking") {
+        // Feedback remains authoritative. Control inputs received before the
+        // destination is confirmed are neither routed nor stored for replay.
+        observe_parameter(msg.address, msg.value);
+        return;
+    }
     if (player_parameter(msg.address)) {
         auto& parameter = parameters_[msg.address];
         parameter.observed = msg.value;

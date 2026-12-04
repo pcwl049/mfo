@@ -48,11 +48,13 @@ public:
     const std::vector<Module>& modules() const noexcept { return modules_; }
     const std::map<std::string, Value>& state() const noexcept { return state_; }
     void set_enabled(std::string_view id, bool enabled);
-    void publish(std::string_view key, Value value);
+    bool publish(std::string_view key, Value value);
     void receive(const Message& message);
     const Value* observed_parameter(std::string_view address) const;
     void observe_parameter(std::string_view address, Value value);
     void clear_avatar();
+    void set_output_suspended(bool suspended);
+    bool output_suspended() const noexcept { return output_suspended_; }
     bool applies_to_avatar(const Module& module) const;
     void flush(const std::function<void(const Bytes&)>& send);
     void shutdown(const std::function<void(const Bytes&)>& send);
@@ -88,5 +90,6 @@ private:
     bool face_dirty_ = false;
     std::string avatar_id_;
     bool avatar_face_capable_ = false;
+    bool output_suspended_ = false;
 };
 } // namespace host
