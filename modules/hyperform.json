@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "hyperform",
+  "name": "Hyperform (pending validation)",
+  "description": "Demonstration mapping only. Validate the key against the target avatar and other face trackers before enabling.",
+  "enabled": false,
+  "pending_validation": true,
+  "routes": [
+    { "state": "hyperform.demo", "face": "JawOpen", "priority": 10 }
+  ]
+}

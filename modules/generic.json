@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "id": "generic",
+  "name": "Generic OSC",
+  "description": "Routes a state value to the configured avatar parameter. Replace HostDemo with a parameter on your avatar.",
+  "enabled": true,
+  "routes": [
+    { "state": "demo.value", "osc": "/avatar/parameters/HostDemo" }
+  ]
+}
