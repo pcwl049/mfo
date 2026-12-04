@@ -1,6 +1,8 @@
 #pragma once
 
+#include "protocol.hpp"
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -34,6 +36,7 @@ struct QuerySnapshot {
     std::vector<std::string> parameters;
     std::optional<std::string> avatar_id;
     std::optional<bool> full_face_tracking;
+    std::map<std::string, Value> parameter_values;
 };
 
 // Blocking calls. Run off the window thread. All HTTP and OSC traffic is

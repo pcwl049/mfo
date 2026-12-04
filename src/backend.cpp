@@ -46,6 +46,9 @@ void Backend::reset_avatar(const std::string& id) {
     ++generation_;
     ++capability_revision_;
     query.parameters.clear();
+    query.parameter_values.clear();
+    avatar_state_dirty_ = true;
+    next_state_report_ = {};
 }
 
 void Backend::send(const Bytes& bytes) { udp_->send(bytes); ++sent; }
@@ -73,7 +76,13 @@ void Backend::poll_query() {
                         if (it != state.end())
                             if (auto flag = std::get_if<bool>(&it->second)) live_capability = *flag;
                     }
+                    const bool first_identity = !new_endpoint && avatar.empty();
                     reset_avatar(result.avatar_id.value_or(""));
+                    if (first_identity)
+                        for (const auto& [address, value] : udp_during_query_)
+                            runtime.observe_parameter(address, value);
+                    else
+                        udp_during_query_.clear();
                     if (live_capability)
                         runtime.receive({"/avatar/avatarfullfacetracking", *live_capability});
                     else
@@ -83,6 +92,10 @@ void Backend::poll_query() {
                 if (udp_) udp_->set_target_port(target);
                 if (result.full_face_tracking && pending_revision_ == capability_revision_)
                     runtime.receive({"/avatar/avatarfullfacetracking", *result.full_face_tracking});
+                // These reads predate any UDP feedback received during this query.
+                for (const auto& [address, value] : result.parameter_values)
+                    if (!udp_during_query_.contains(address)) runtime.observe_parameter(address, value);
+                avatar_state_dirty_ = true;
                 missed_queries_ = 0;
                 query = std::move(result);
                 query_status = query.name;
@@ -105,6 +118,7 @@ void Backend::poll_query() {
     }
     if (!querying && (refresh_ || now >= query_after_)) {
         refresh_ = false;
+        udp_during_query_.clear();
         pending_generation_ = generation_;
         pending_revision_ = capability_revision_;
         try {
@@ -119,8 +133,11 @@ void Backend::poll_query() {
 std::vector<std::string> Backend::subscriptions() const {
     std::set<std::string> paths;
     for (const auto& module : runtime.modules())
-        for (const auto& route : module.routes)
+        for (const auto& route : module.routes) {
             if (route.state.starts_with("osc:/")) paths.insert(route.state.substr(4));
+            if (route.kind == RouteKind::osc && route.target.starts_with("/avatar/parameters/"))
+                paths.insert(route.target);
+        }
     return {paths.begin(), paths.end()};
 }
 
@@ -133,13 +150,34 @@ void Backend::publish_catalog() {
     auto modules = nlohmann::json::array();
     for (const auto& m : runtime.modules())
         modules.push_back({{"id", m.id}, {"name", m.name}, {"version", m.version},
-                           {"enabled", m.enabled}, {"path", utf8(m.path)}});
+                           {"enabled", m.enabled}, {"avatar_ids", m.avatar_ids}, {"path", utf8(m.path)}});
     auto issues = nlohmann::json::array();
     for (const auto& i : runtime.issues())
         issues.push_back({{"path", utf8(i.path)}, {"message", i.message}, {"retained", i.retained}});
     nlohmann::json view = {{"schema", 1}, {"revision", catalog_revision}, {"modules", std::move(modules)},
                            {"issues", std::move(issues)}, {"error", catalog_error}};
+    avatar_state_dirty_ = true;
+    next_state_report_ = {};
     receiver_->set_catalog(subscriptions(), view.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+}
+
+void Backend::report_avatar_state() {
+    if (!avatar_state_dirty_ || !receiver_ || Clock::now() < next_state_report_) return;
+    nlohmann::json parameters = nlohmann::json::object();
+    for (const auto& path : subscriptions()) {
+        if (!path.starts_with("/avatar/parameters/")) continue;
+        const auto* observed = runtime.observed_parameter(path);
+        if (observed) std::visit([&](const auto& value) { parameters[path] = value; }, *observed);
+        else parameters[path] = nullptr;
+    }
+    auto active = nlohmann::json::array();
+    for (const auto& module : runtime.modules())
+        if (module.enabled && runtime.applies_to_avatar(module)) active.push_back(module.id);
+    nlohmann::json state = {{"active_modules", std::move(active)}, {"avatar_id", avatar.empty() ? nlohmann::json(nullptr) : nlohmann::json(avatar)},
+                            {"parameters", std::move(parameters)}};
+    receiver_->set_avatar_state(state.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+    avatar_state_dirty_ = false;
+    next_state_report_ = Clock::now() + 100ms;
 }
 
 void Backend::tick() {
@@ -185,6 +223,11 @@ void Backend::tick() {
                             refresh_ = true;
                         }
                     } else {
+                        if (msg.address.starts_with("/avatar/parameters/")) {
+                            if (querying) udp_during_query_.insert_or_assign(msg.address, msg.value);
+                            auto* known = runtime.observed_parameter(msg.address);
+                            if (!known || *known != msg.value) avatar_state_dirty_ = true;
+                        }
                         runtime.receive(msg);
                         if (msg.address == "/avatar/avatarfullfacetracking" && std::holds_alternative<bool>(msg.value))
                             ++capability_revision_;
@@ -193,6 +236,7 @@ void Backend::tick() {
             }
         }
         poll_query();
+        report_avatar_state();
         if (udp_) {
             auto send_packet = [this](const Bytes& b) { send(b); };
             runtime.flush(send_packet);

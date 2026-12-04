@@ -1,6 +1,7 @@
 #include "network.hpp"
 
 #include <winsock2.h>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <exception>
@@ -42,7 +43,8 @@ void check_udp() {
 }
 
 // A real HTTP listener verifies the exact OSCQuery requests and their results.
-void check_query(bool has_avatar_state) {
+void check_query(const std::string& first_id, const std::string& last_id) {
+    const bool has_avatar_state = !first_id.empty();
     host::UdpTransport winsock_lifetime(0);
     Socket server{socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)};
     sockaddr_in address{};
@@ -56,13 +58,32 @@ void check_query(bool has_avatar_state) {
     std::exception_ptr fixture_error;
     std::jthread worker([&] {
         try {
-            const std::array<std::string, 4> paths{"GET /?HOST_INFO ", "GET /avatar/parameters ",
-                "GET /avatar/change?VALUE ", "GET /avatar/avatarfullfacetracking?VALUE "};
-            const std::array<std::string, 4> bodies{
+            const std::array<std::string, 5> paths{"GET /?HOST_INFO ", "GET /avatar/change?VALUE ",
+                "GET /avatar/parameters ", "GET /avatar/avatarfullfacetracking?VALUE ", "GET /avatar/change?VALUE "};
+            const auto id_body = [](const std::string& id) {
+                return id.empty() ? "{}" : "{\"VALUE\":[\"" + id + "\"]}";
+            };
+            const std::array<std::string, 5> bodies{
                 R"({"NAME":"VRChat-Client-Test","OSC_PORT":9012,"OSC_TRANSPORT":"UDP"})",
-                R"({"FULL_PATH":"/avatar/parameters","CONTENTS":{"A":{"FULL_PATH":"/avatar/parameters/A","TYPE":"f"},"Folder":{"FULL_PATH":"/avatar/parameters/Folder","CONTENTS":{"B":{"FULL_PATH":"/avatar/parameters/Folder/B","TYPE":"i"}}}}})",
-                has_avatar_state ? R"({"VALUE":["avtr_test"]})" : "{}",
-                has_avatar_state ? R"({"VALUE":[false]})" : ""};
+                id_body(first_id),
+                R"({"FULL_PATH":"/avatar/parameters","CONTENTS":{
+                    "A":{"FULL_PATH":"/avatar/parameters/A","TYPE":"f","ACCESS":3,"VALUE":[0.5]},
+                    "Folder":{"FULL_PATH":"/avatar/parameters/Folder","CONTENTS":{
+                        "B":{"FULL_PATH":"/avatar/parameters/Folder/B","TYPE":"i","VALUE":[-123]}}},
+                    "Flag":{"FULL_PATH":"/avatar/parameters/Flag","TYPE":"T","ACCESS":1,"VALUE":[false]},
+                    "Text":{"FULL_PATH":"/avatar/parameters/Text","TYPE":"s","VALUE":["hello"]},
+                    "Small":{"FULL_PATH":"/avatar/parameters/Small","TYPE":"i","VALUE":[2147483647]},
+                    "Write":{"FULL_PATH":"/avatar/parameters/Write","TYPE":"i","ACCESS":2,"VALUE":[1]},
+                    "Hidden":{"FULL_PATH":"/avatar/parameters/Hidden","TYPE":"i","ACCESS":0,"VALUE":[1]},
+                    "NoValue":{"FULL_PATH":"/avatar/parameters/NoValue","TYPE":"f"},
+                    "Big":{"FULL_PATH":"/avatar/parameters/Big","TYPE":"i","VALUE":[18446744073709551615]},
+                    "LargeFloat":{"FULL_PATH":"/avatar/parameters/LargeFloat","TYPE":"f","VALUE":[1e200]},
+                    "Bad":{"FULL_PATH":"/avatar/parameters/Bad","TYPE":"f","VALUE":[true]},
+                    "Blob":{"FULL_PATH":"/avatar/parameters/Blob","TYPE":"b","VALUE":["abc"]},
+                    "Array":{"FULL_PATH":"/avatar/parameters/Array","TYPE":"i","VALUE":[1,2]}
+                }})",
+                has_avatar_state ? R"({"VALUE":[false]})" : "",
+                id_body(last_id)};
             for (size_t i = 0; i < paths.size(); ++i) {
                 fd_set readable{};
                 FD_SET(server.value, &readable);
@@ -93,15 +114,30 @@ void check_query(bool has_avatar_state) {
             }
         } catch (...) { fixture_error = std::current_exception(); }
     });
-    auto result = host::query_vrchat(port);
+    std::optional<host::QuerySnapshot> snapshot;
+    std::string error;
+    try { snapshot = host::query_vrchat(port); }
+    catch (const std::exception& e) { error = e.what(); }
     worker.join();
     if (fixture_error) std::rethrow_exception(fixture_error);
+    if (first_id != last_id) {
+        check(!snapshot && error == "Avatar changed during OSCQuery snapshot", "Mixed snapshot was not rejected");
+        return;
+    }
+    if (!snapshot) throw std::runtime_error(error);
+    const auto& result = *snapshot;
     check(result.osc_port == 9012 && result.http_port == port && result.name == "VRChat-Client-Test",
           "Incorrect OSCQuery host information");
-    check(result.parameters == std::vector<std::string>{"/avatar/parameters/A", "/avatar/parameters/Folder/B"},
-          "Incorrect flattening of avatar parameter tree");
+    const std::map<std::string, host::Value> expected{
+        {"/avatar/parameters/A", 0.5f}, {"/avatar/parameters/Folder/B", std::int32_t(-123)},
+        {"/avatar/parameters/Flag", false}, {"/avatar/parameters/Text", std::string("hello")},
+        {"/avatar/parameters/Small", std::int32_t(INT32_MAX)}};
+    check(result.parameter_values == expected, "Incorrect readable typed parameter snapshot");
+    check(result.parameters.size() == 13 &&
+          std::ranges::find(result.parameters, "/avatar/parameters/Write") != result.parameters.end(),
+          "Parameter discovery lost leaves without readable values");
     if (has_avatar_state) {
-        check(result.avatar_id == "avtr_test", "Missing current avatar ID");
+        check(result.avatar_id == first_id, "Missing current avatar ID");
         check(result.full_face_tracking == false, "Known false tracking capability lost");
     } else {
         check(!result.avatar_id && !result.full_face_tracking.has_value(), "Unavailable avatar metadata must be unknown");
@@ -112,8 +148,11 @@ void check_query(bool has_avatar_state) {
 int main() {
     try {
         check_udp();
-        check_query(true);
-        check_query(false);
+        check_query("avtr_test", "avtr_test");
+        check_query("", "");
+        check_query("avtr_a", "avtr_b");
+        check_query("avtr_a", "");
+        check_query("", "avtr_b");
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

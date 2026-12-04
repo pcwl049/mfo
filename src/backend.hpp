@@ -42,6 +42,10 @@ private:
     bool closed_{}, refresh_{};
     void bind();
     void publish_catalog();
+    void report_avatar_state();
+    std::map<std::string, Value> udp_during_query_;
+    bool avatar_state_dirty_ = true;
+    Clock::time_point next_state_report_{};
     void reset_avatar(const std::string& id);
     void poll_query();
     void send(const Bytes& bytes);

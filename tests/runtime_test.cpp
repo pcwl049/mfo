@@ -231,6 +231,98 @@ void unavailable_directory() {
     check(app.reload() && !app.needs_rescan() && app.issues().empty(), "Recovered directory still needs retry");
 }
 
+void player_parameter_priority() {
+    Fixture files;
+    const std::string target = "/avatar/parameters/Hand";
+    files.add("external.json", R"({"schema":1,"id":"external","name":"External","routes":[
+        {"state":"dial","osc":"/avatar/parameters/Hand"},
+        {"state":"osc:/driver","osc":"/avatar/parameters/Hand"},
+        {"state":"osc:/avatar/parameters/Hand","osc":"/diagnostic"}]})");
+    Runtime app;
+    app.load(files.modules, files.config);
+    app.publish("dial", 2);
+    app.set_enabled("external", true);
+    check(drain(app).empty(), "Enable replayed a stale avatar assignment");
+    check(!app.observed_parameter(target), "Local input fabricated an avatar observation");
+    app.publish("dial", 2);
+    auto packet = [&](int value) { return std::vector<Bytes>{encode(target, value)}; };
+    auto observed = [&](int value) {
+        const auto* current = app.observed_parameter(target);
+        return current && *current == Value{value};
+    };
+    check(drain(app) == packet(2) && !app.observed_parameter(target), "Explicit write or observation isolation");
+    app.observe_parameter(target, 3);
+    check(observed(3) && drain(app).empty() && !app.state().contains("osc:" + target), "HTTP seed drove routes");
+    app.publish("dial", 2);
+    check(drain(app) == packet(2), "Explicit publish could not reassert after observed mismatch");
+    app.publish("dial", 2);
+    check(drain(app).empty(), "Duplicated an unconfirmed intent without new evidence");
+    app.publish("dial", 3);
+    check(drain(app) == packet(3), "Could not countermand different in-flight write to match actual");
+    app.receive({target, 3});
+    check(drain(app) == std::vector<Bytes>{encode("/diagnostic", 3)}, "Fresh receipt did not reach state bus");
+    app.publish("dial", 3);
+    check(drain(app).empty(), "Already-observed assignment was emitted");
+
+    app.publish("dial", 4);
+    try { app.flush([](const Bytes&) { throw std::runtime_error("UDP unavailable"); }); }
+    catch (const std::runtime_error&) {}
+    check(observed(3), "Failed send masqueraded as an observation");
+    app.receive({target, 3}); // Duplicate feed still cancels the failed retry.
+    check(drain(app).empty(), "Player feedback failed to supersede retry");
+    app.receive({"/driver", 4});
+    check(drain(app) == packet(4), "New external input not routed");
+    app.receive({target, 3});
+    app.receive({"/driver", 4});
+    check(drain(app).empty(), "Duplicate input sample fought a player edit");
+    app.publish("dial", 4);
+    app.observe_parameter(target, 4); // Snapshot can predate the local request.
+    check(observed(4) && drain(app) == packet(4), "Passive snapshot canceled an already queued write");
+    app.observe_parameter(target, 6);
+    check(observed(6), "Repeated HTTP observation was ignored");
+    app.publish("dial", 7);
+    app.receive({"/avatar/change", std::string("new")});
+    check(!app.observed_parameter(target) && drain(app).empty(), "Old avatar observations or writes survived");
+
+    app.publish("dial", 7);
+    drain(app);
+    files.add("external.json", R"({"schema":1,"id":"external","name":"Changed","routes":[
+        {"state":"dial","osc":"/avatar/parameters/Other"},{"state":"dial","osc":"/external-output"}]})");
+    check(app.reload() && drain(app) == std::vector<Bytes>{encode("/external-output", 7)},
+          "Reload replayed avatar assignments or broke unrelated OSC targets");
+}
+
+void avatar_scope() {
+    Fixture files;
+    files.add("scoped.json", R"({"schema":1,"id":"scoped","name":"Scoped","avatar_ids":["avatar-A","avatar-C"],
+        "enabled":true,"routes":[{"state":"pressure","face":"JawOpen"},{"state":"pressure","osc":"/external"},
+                                 {"state":"pressure","osc":"/avatar/parameters/Pressure"}]})");
+    Runtime app;
+    app.load(files.modules, files.config);
+    auto matches = [&] { return app.applies_to_avatar(app.modules().at(0)); };
+    check(!matches() && app.modules()[0].enabled, "Unknown avatar enabled scoped routes");
+    app.publish("pressure", 11);
+    check(drain(app).empty(), "Scoped output sent without confirmed avatar ID");
+    app.receive({"/avatar/change", std::string("avatar-A")});
+    app.receive({"/avatar/avatarfullfacetracking", true});
+    check(matches() && drain(app).empty(), "Entering scope replayed previous avatar input");
+    app.publish("pressure", 11);
+    auto data = drain(app);
+    check(data.size() == 3 && data.back()[28 + 36] == 11, "Matching avatar missed active outputs");
+    app.publish("pressure", 22);
+    app.receive({"/avatar/change", std::string("avatar-B")});
+    app.receive({"/avatar/avatarfullfacetracking", true});
+    app.publish("pressure", 33);
+    check(!matches() && drain(app).empty(), "Mismatched avatar received queued or fresh writes");
+    app.set_enabled("scoped", false);
+    app.set_enabled("scoped", true);
+    check(drain(app).empty(), "Enable replay bypassed scope");
+    app.receive({"/avatar/change", std::string("avatar-C")});
+    check(matches() && drain(app).empty(), "Second matching avatar saw stale inputs");
+    app.clear_avatar();
+    check(!matches(), "Disconnect retained prior scope");
+}
+
 void validation() {
     Fixture files;
     files.add("good.json", R"({"schema":1,"id":"a","name":"Good","enabled":true,"routes":[]})");
@@ -241,6 +333,10 @@ void validation() {
         return app.modules().size() == 1 && app.modules().front().id == "a" &&
                app.issues().size() == 1 && !app.issues().front().retained;
     };
+    check(rejects(R"({"schema":1,"id":"s","name":"S","avatar_ids":[],"routes":[]})"), "Empty avatar_ids accepted");
+    check(rejects(R"({"schema":1,"id":"s","name":"S","avatar_ids":["A","A"],"routes":[]})"),
+          "Duplicate avatar IDs accepted");
+    check(rejects(R"({"schema":1,"id":"s","name":"S","avatar_ids":[""],"routes":[]})"), "Empty avatar ID accepted");
     check(rejects("{"), "Malformed JSON disrupted healthy module");
     check(rejects(R"({"schema":1,"id":"b","name":"Bad version","version":"","routes":[]})"),
           "Empty version accepted");
@@ -259,6 +355,8 @@ int main() {
     try {
         routing_and_lifecycle();
         validation();
+        player_parameter_priority();
+        avatar_scope();
         hot_edits();
         conflicting_id_edits();
         unavailable_directory();

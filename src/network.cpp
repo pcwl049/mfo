@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
+#include <limits>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -96,16 +98,60 @@ nlohmann::json optional_value(HINTERNET connection, const wchar_t* path) {
     return values->front();
 }
 
-void collect_parameters(const nlohmann::json& node, std::vector<std::string>& paths) {
-    const auto path = node.value("FULL_PATH", std::string{});
-    if (path.starts_with("/avatar/parameters/") && node.contains("TYPE"))
-        paths.push_back(path);
-    if (auto contents = node.find("CONTENTS"); contents != node.end()) {
-        if (!contents->is_object()) throw std::runtime_error("Invalid OSCQuery CONTENTS");
-        for (const auto& child : *contents) collect_parameters(child, paths);
-    }
+std::optional<std::string> current_avatar_id(HINTERNET connection) {
+    const auto id = optional_value(connection, L"/avatar/change?VALUE");
+    if (id.is_string() && !id.get_ref<const std::string&>().empty()) return id.get<std::string>();
+    return std::nullopt;
 }
 
+std::optional<Value> parameter_value(const nlohmann::json& node) {
+    if (auto access = node.find("ACCESS"); access != node.end() &&
+        (!access->is_number_integer() || (*access != 1 && *access != 3))) return {};
+    const auto values = node.find("VALUE");
+    if (values == node.end() || !values->is_array() || values->size() != 1) return {};
+    const auto& type = node.at("TYPE");
+    const auto& v = values->front();
+    if ((type == "T" || type == "F") && v.is_boolean()) return v.get<bool>();
+    if (type == "i" && v.is_number_integer()) {
+        if (v.is_number_unsigned()) {
+            auto n = v.get<std::uint64_t>();
+            if (n <= INT32_MAX) return static_cast<std::int32_t>(n);
+        } else {
+            auto n = v.get<std::int64_t>();
+            if (n >= INT32_MIN && n <= INT32_MAX) return static_cast<std::int32_t>(n);
+        }
+    }
+    if (type == "f" && v.is_number()) {
+        auto n = v.get<double>();
+        if (std::isfinite(n) && std::abs(n) <= (std::numeric_limits<float>::max)()) return static_cast<float>(n);
+    }
+    if (type == "s" && v.is_string()) {
+        const auto& text = v.get_ref<const std::string&>();
+        if (text.find('\0') == text.npos) return text;
+    }
+    return {};
+}
+
+void collect_parameters(const nlohmann::json& node, QuerySnapshot& snapshot) {
+    if (!node.is_object()) return;
+    const auto path = node.find("FULL_PATH");
+    const auto contents = node.find("CONTENTS");
+    if (path != node.end() && path->is_string() && node.contains("TYPE")) {
+        const auto& address = path->get_ref<const std::string&>();
+        constexpr std::string_view prefix = "/avatar/parameters/";
+        if (address.starts_with(prefix) && address.size() > prefix.size()) {
+            snapshot.parameters.push_back(address);
+            if (contents == node.end() || contents->empty()) {
+                if (auto value = parameter_value(node))
+                    snapshot.parameter_values.insert_or_assign(address, std::move(*value));
+            }
+        }
+    }
+    if (contents != node.end()) {
+        if (!contents->is_object()) throw std::runtime_error("Invalid OSCQuery CONTENTS");
+        for (const auto& child : *contents) collect_parameters(child, snapshot);
+    }
+}
 bool vrchat_process(DWORD pid) {
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!process) return false;
@@ -224,18 +270,18 @@ QuerySnapshot query_vrchat(std::uint16_t http_port) {
     if (!port.is_number_unsigned() || port.get<std::uint64_t>() == 0 || port.get<std::uint64_t>() > 65535 ||
         info.value("OSC_TRANSPORT", std::string{"UDP"}) != "UDP")
         throw std::runtime_error("OSCQuery host requires a valid UDP OSC_PORT");
-    QuerySnapshot result{info.at("NAME").get<std::string>(), http_port, port.get<std::uint16_t>(), {}, {}, {}};
+    QuerySnapshot result{info.at("NAME").get<std::string>(), http_port, port.get<std::uint16_t>(), {}, {}, {}, {}};
+    result.avatar_id = current_avatar_id(connection.get());
     auto tree = fetch(connection.get(), L"/avatar/parameters");
     if (tree.value("FULL_PATH", std::string{}) != "/avatar/parameters")
         throw std::runtime_error("Unexpected OSCQuery parameter root");
-    collect_parameters(tree, result.parameters);
+    collect_parameters(tree, result);
     std::ranges::sort(result.parameters);
     result.parameters.erase(std::unique(result.parameters.begin(), result.parameters.end()), result.parameters.end());
-    auto id = optional_value(connection.get(), L"/avatar/change?VALUE");
-    if (id.is_string() && !id.get_ref<const std::string&>().empty())
-        result.avatar_id = id.get<std::string>();
     auto capability = optional_value(connection.get(), L"/avatar/avatarfullfacetracking?VALUE");
     if (capability.is_boolean()) result.full_face_tracking = capability.get<bool>();
+    if (current_avatar_id(connection.get()) != result.avatar_id)
+        throw std::runtime_error("Avatar changed during OSCQuery snapshot");
     return result;
 }
 

@@ -201,7 +201,7 @@ const Json* lookup(const Json& root, std::string_view path) {
     }
     return node;
 }
-std::string response(const Json& root, const Json& info, const std::string& catalog, std::string_view request) {
+std::string response(const Json& root, const Json& info, const std::string& catalog, const std::string& avatar_state, std::string_view request) {
     std::string status = "404 Not Found";
     std::string body = "{}";
     auto line_end = request.find("\r\n");
@@ -215,7 +215,9 @@ std::string response(const Json& root, const Json& info, const std::string& cata
         auto path = decode_path(target.substr(0, question));
         auto attribute = question == target.npos ? std::string_view{} : target.substr(question + 1);
         const Json* node = path ? lookup(root, *path) : nullptr;
-        if (node && attribute == "MODULES" && *path == "/") {
+        if (node && attribute == "AVATAR_STATE" && *path == "/") {
+            status = "200 OK"; body = avatar_state;
+        } else if (node && attribute == "MODULES" && *path == "/") {
             status = catalog.empty() ? "503 Service Unavailable" : "200 OK";
             if (!catalog.empty()) body = catalog;
         } else if (node && attribute == "HOST_INFO" && *path == "/") {
@@ -231,7 +233,7 @@ std::string response(const Json& root, const Json& info, const std::string& cata
 }
 
 // Short socket timeouts bound shutdown even when a local client stops reading.
-void serve(SOCKET socket, std::stop_token stop, const Json& tree, const Json& info, const std::string& catalog) {
+void serve(SOCKET socket, std::stop_token stop, const Json& tree, const Json& info, const std::string& catalog, const std::string& avatar_state) {
     u_long blocking = 0;
     if (ioctlsocket(socket, FIONBIO, &blocking)) return;
     DWORD timeout = 150;
@@ -245,7 +247,7 @@ void serve(SOCKET socket, std::stop_token stop, const Json& tree, const Json& in
         if (n <= 0) return;
         header.append(data.data(), n);
         if (header.find("\r\n\r\n") == header.npos) continue;
-        auto reply = response(tree, info, catalog, header);
+        auto reply = response(tree, info, catalog, avatar_state, header);
         size_t sent = 0;
         while (sent < reply.size() && !stop.stop_requested() && std::chrono::steady_clock::now() < deadline) {
             auto remaining = (std::min)(reply.size() - sent, size_t(65536));
@@ -263,6 +265,8 @@ struct ReceiverService::Impl {
     Socket listener;
     struct PublishedCatalog { Json tree; std::string status; };
     std::atomic<std::shared_ptr<const PublishedCatalog>> catalog;
+    std::atomic<std::shared_ptr<const std::string>> avatar_state{
+        std::make_shared<const std::string>(R"({"avatar_id":null,"parameters":{}})")};
     Json info;
     std::uint16_t port{};
     bool advertising, multicast;
@@ -315,7 +319,7 @@ struct ReceiverService::Impl {
                 Socket client(accept(listener.value, nullptr, nullptr));
                 if (client.value != INVALID_SOCKET) {
                     const auto snapshot = catalog.load();
-                    serve(client.value, stop, snapshot->tree, info, snapshot->status);
+                    serve(client.value, stop, snapshot->tree, info, snapshot->status, *avatar_state.load());
                 }
             }
         });
@@ -342,6 +346,9 @@ struct ReceiverService::Impl {
 ReceiverService::ReceiverService(std::uint16_t udp, const std::vector<std::string>& paths, bool advertise,
                                  bool multicast_interfaces)
     : impl_(std::make_unique<Impl>(udp, paths, advertise, multicast_interfaces)) {}
+void ReceiverService::set_avatar_state(std::string json) {
+    impl_->avatar_state.store(std::make_shared<const std::string>(std::move(json)));
+}
 void ReceiverService::set_catalog(const std::vector<std::string>& paths, std::string status) {
     impl_->set_catalog(paths, std::move(status));
 }

@@ -113,11 +113,12 @@ struct QueryServer {
     void respond(std::string name, uint16_t osc, const auto& tick, const auto& delay_last) {
         const auto nop = [] {};
         reply("/?HOST_INFO", "{\"NAME\":\"" + name + "\",\"OSC_PORT\":" + std::to_string(osc) + "}", tick, nop);
-        reply("/avatar/parameters",
-              R"({"FULL_PATH":"/avatar/parameters","CONTENTS":{"Level":{"FULL_PATH":"/avatar/parameters/Level","TYPE":"f"}}})",
-              tick, nop);
         reply("/avatar/change?VALUE", "{\"VALUE\":[\"" + name + "\"]}", tick, nop);
-        reply("/avatar/avatarfullfacetracking?VALUE", R"({"VALUE":[false]})", tick, delay_last);
+        reply("/avatar/parameters",
+              R"({"FULL_PATH":"/avatar/parameters","CONTENTS":{"Level":{"FULL_PATH":"/avatar/parameters/Level","TYPE":"f","VALUE":[0.3]}}})",
+              tick, nop);
+        reply("/avatar/avatarfullfacetracking?VALUE", R"({"VALUE":[false]})", tick, nop);
+        reply("/avatar/change?VALUE", "{\"VALUE\":[\"" + name + "\"]}", tick, delay_last);
     }
 };
 
@@ -132,16 +133,23 @@ void late_attach_and_restart() {
     constexpr const char* capability = "osc:/avatar/avatarfullfacetracking";
     app.query_endpoint(http.port);
     http.respond("same_avatar", first.local_port(), tick, [&] {
+        first.send(encode("/avatar/parameters/Level", 0.8f));
         first.send(encode("/avatar/avatarfullfacetracking", true));
         until([&] { tick(); return app.runtime.state().contains(capability); }, "Missing live capability");
     });
     until([&] { tick(); return !app.querying; }, "Initial query did not complete");
     check(app.avatar == "same_avatar" && std::get<bool>(app.runtime.state().at(capability)),
           "Initial HTTP avatar ID reset newer capability");
+    check(app.runtime.observed_parameter("/avatar/parameters/Level") &&
+          *app.runtime.observed_parameter("/avatar/parameters/Level") == Value{0.8f},
+          "Delayed initial snapshot overrode newer UDP feedback");
     app.runtime.publish("test", true);
     app.query_endpoint(http.port);
     http.respond("same_avatar", next.local_port(), tick, [] {});
     until([&] { tick(); return !app.querying; }, "New UDP endpoint not accepted");
+    check(app.runtime.observed_parameter("/avatar/parameters/Level") &&
+          *app.runtime.observed_parameter("/avatar/parameters/Level") == Value{0.3f},
+          "New endpoint did not replace the previous observation");
     check(app.target == next.local_port() && !app.runtime.state().contains("test") &&
           !std::get<bool>(app.runtime.state().at(capability)), "Old state survived endpoint restart");
 }

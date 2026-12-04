@@ -5,6 +5,7 @@
 #include <cmath>
 #include <fstream>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <stdexcept>
 #include <system_error>
@@ -19,6 +20,11 @@ namespace host {
 namespace {
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
+
+bool player_parameter(std::string_view address) {
+    constexpr std::string_view prefix = "/avatar/parameters/";
+    return address.starts_with(prefix) && address.size() > prefix.size();
+}
 
 bool same_filename(const fs::path& a, const fs::path& b) {
 #ifdef _WIN32
@@ -62,10 +68,18 @@ void check_schema(const Json& json) {
 
 Module parse_manifest(const fs::path& path) {
     const auto json = read_json(path);
-    fields(json, {"schema", "id", "name", "description", "enabled", "pending_validation", "routes", "version"});
+    fields(json, {"schema", "id", "name", "description", "enabled", "pending_validation", "routes", "version", "avatar_ids"});
     check_schema(json);
     Module mod;
     mod.path = fs::absolute(path).lexically_normal();
+    if (json.contains("avatar_ids")) {
+        mod.avatar_ids = json.at("avatar_ids").get<std::vector<std::string>>();
+        if (mod.avatar_ids.empty()) throw std::runtime_error("avatar_ids must contain at least one ID");
+        std::set<std::string> unique_ids;
+        for (const auto& id : mod.avatar_ids)
+            if (id.empty() || id.find('\0') != id.npos || !unique_ids.insert(id).second)
+                throw std::runtime_error("avatar_ids must contain unique, nonempty ID strings");
+    }
     if (json.contains("version")) mod.version = text_field(json, "version");
     mod.id = text_field(json, "id");
     if (mod.id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789._-") != std::string::npos)
@@ -244,10 +258,11 @@ bool Runtime::reload() {
     if (next == modules_ && issues == issues_) return false;
 
     // Metadata-only edits and unrelated diagnostics never replay OSC values.
-    auto keeps_bindings = [](const auto& catalog, const Module& module) {
+    auto keeps_bindings = [this](const auto& catalog, const Module& module) {
         const auto it = std::ranges::lower_bound(catalog, module.id, {}, &Module::id);
         return it != catalog.end() && it->id == module.id && it->enabled &&
-               it->path == module.path && it->routes == module.routes;
+               it->path == module.path && it->routes == module.routes &&
+               applies_to_avatar(*it) == applies_to_avatar(module);
     };
     for (const auto& old : modules_)
         if (old.enabled && !keeps_bindings(next, old)) release(old);
@@ -262,7 +277,28 @@ bool Runtime::reload() {
 void Runtime::route(const Module& module, const Route& binding, const Value& value,
                     std::string_view source_address) {
     if (binding.kind == RouteKind::osc) {
-        if (binding.target != source_address) outgoing_.emplace_back(module.id, encode(binding.target, value));
+        if (binding.target == source_address) return;
+        if (!player_parameter(binding.target)) {
+            outgoing_.push_back({{module.id}, encode(binding.target, value), {}, {}});
+            return;
+        }
+        auto queued = std::ranges::find(outgoing_ | std::views::reverse, binding.target, &Outgoing::parameter);
+        if (queued != outgoing_.rend()) {
+            if (queued->desired == value) {
+                if (!std::ranges::contains(queued->owners, module.id)) queued->owners.push_back(module.id);
+                return;
+            }
+        } else if (const auto it = parameters_.find(binding.target); it != parameters_.end()) {
+            const auto& p = it->second;
+            if (p.sent) {
+                // A different unconfirmed write might still arrive: allow the
+                // user to countermand it even if the observed value matches.
+                if (*p.sent == value && !(p.observed_since_send && p.observed != value)) return;
+            } else if (p.observed == value) {
+                return;
+            }
+        }
+        outgoing_.push_back({{module.id}, encode(binding.target, value), binding.target, value});
     } else if (auto byte = face_byte(value)) {
         face_.set(module.id, binding.target, binding.priority, *byte);
         face_contributors_.insert(module.id);
@@ -282,7 +318,8 @@ void Runtime::set_enabled(std::string_view id, bool enabled) {
 }
 
 void Runtime::release(const Module& module) {
-    std::erase_if(outgoing_, [&](const auto& item) { return item.first == module.id; });
+    for (auto& item : outgoing_) std::erase(item.owners, module.id);
+    std::erase_if(outgoing_, [](const auto& item) { return item.owners.empty(); });
     if (face_contributors_.erase(module.id)) {
         face_.release(module.id);
         face_dirty_ = !sent_face_.empty() || !face_contributors_.empty();
@@ -290,7 +327,9 @@ void Runtime::release(const Module& module) {
 }
 
 void Runtime::replay(const Module& module) {
+    if (!applies_to_avatar(module)) return;
     for (const auto& binding : module.routes) {
+        if (binding.kind == RouteKind::osc && player_parameter(binding.target)) continue;
         auto current = state_.find(binding.state);
         if (current != state_.end()) {
             const auto key = std::string_view(current->first);
@@ -302,28 +341,60 @@ void Runtime::replay(const Module& module) {
 void Runtime::update(std::string_view key, Value value, std::string_view source_address) {
     const std::string name(key);
     auto it = state_.find(name);
-    if (it != state_.end() && it->second == value) return;
-    auto& current = state_.insert_or_assign(name, std::move(value)).first->second;
-    for (const auto& module : modules_)
-        if (module.enabled)
-            for (const auto& binding : module.routes)
-                if (binding.state == key) route(module, binding, current, source_address);
+    const bool unchanged = it != state_.end() && it->second == value;
+    if (unchanged && !source_address.empty()) return; // Repeated OSC stream sample.
+    if (!unchanged) it = state_.insert_or_assign(name, std::move(value)).first;
+    for (const auto& module : modules_) {
+        if (!module.enabled || !applies_to_avatar(module)) continue;
+        for (const auto& binding : module.routes) {
+            if (binding.state != key) continue;
+            // An explicit action may reassert the same input after a player edit.
+            if (!unchanged || (binding.kind == RouteKind::osc && player_parameter(binding.target)))
+                route(module, binding, it->second, source_address);
+        }
+    }
 }
 
 void Runtime::publish(std::string_view key, Value value) { update(key, std::move(value), {}); }
+bool Runtime::applies_to_avatar(const Module& module) const {
+    return module.avatar_ids.empty() || std::ranges::contains(module.avatar_ids, avatar_id_);
+}
+
 void Runtime::clear_avatar() {
+    avatar_id_.clear();
     for (const auto& id : face_contributors_) face_.release(id);
     face_contributors_.clear();
     sent_face_.clear();
     face_dirty_ = false;
     avatar_face_capable_ = false;
     state_.clear();
+    parameters_.clear();
     outgoing_.clear();
 }
 
+const Value* Runtime::observed_parameter(std::string_view address) const {
+    auto it = parameters_.find(address);
+    return it == parameters_.end() || !it->second.observed ? nullptr : &*it->second.observed;
+}
+
+void Runtime::observe_parameter(std::string_view address, Value value) {
+    if (!player_parameter(address)) return;
+    auto& parameter = parameters_[std::string(address)];
+    parameter.observed = std::move(value);
+    parameter.observed_since_send = true;
+}
+
 void Runtime::receive(const Message& msg) {
-    if (msg.address == "/avatar/change" && std::holds_alternative<std::string>(msg.value)) {
+    if (player_parameter(msg.address)) {
+        auto& parameter = parameters_[msg.address];
+        parameter.observed = msg.value;
+        parameter.sent.reset();
+        parameter.observed_since_send = true;
+        // Even a repeated sample supersedes queued commands and failed retries.
+        std::erase_if(outgoing_, [&](const auto& item) { return item.parameter == msg.address; });
+    } else if (msg.address == "/avatar/change" && std::holds_alternative<std::string>(msg.value)) {
         clear_avatar();
+        avatar_id_ = std::get<std::string>(msg.value);
     } else if (msg.address == "/avatar/avatarfullfacetracking") {
         const auto* supported = std::get_if<bool>(&msg.value);
         if (!supported) return;
@@ -338,7 +409,13 @@ void Runtime::receive(const Message& msg) {
 
 void Runtime::flush(const std::function<void(const Bytes&)>& send) {
     while (!outgoing_.empty()) {
-        send(outgoing_.front().second);
+        const auto& item = outgoing_.front();
+        send(item.packet);
+        if (!item.parameter.empty()) {
+            auto& parameter = parameters_[item.parameter];
+            parameter.sent = item.desired;
+            parameter.observed_since_send = false;
+        }
         outgoing_.pop_front();
     }
     if (avatar_face_capable_ && face_dirty_) {

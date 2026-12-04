@@ -22,6 +22,7 @@ struct Module {
     bool enabled = false;
     bool pending_validation = false;
     std::vector<Route> routes;
+    std::vector<std::string> avatar_ids;
     bool operator==(const Module&) const = default;
 };
 
@@ -49,7 +50,10 @@ public:
     void set_enabled(std::string_view id, bool enabled);
     void publish(std::string_view key, Value value);
     void receive(const Message& message);
+    const Value* observed_parameter(std::string_view address) const;
+    void observe_parameter(std::string_view address, Value value);
     void clear_avatar();
+    bool applies_to_avatar(const Module& module) const;
     void flush(const std::function<void(const Bytes&)>& send);
     void shutdown(const std::function<void(const Bytes&)>& send);
 
@@ -65,11 +69,24 @@ private:
     bool needs_rescan_ = false;
     std::vector<Module> modules_;
     std::map<std::string, Value> state_;
-    std::deque<std::pair<std::string, Bytes>> outgoing_;
+    struct Outgoing {
+        std::vector<std::string> owners;
+        Bytes packet;
+        std::string parameter;
+        Value desired;
+    };
+    struct Parameter {
+        std::optional<Value> observed;
+        std::optional<Value> sent;
+        bool observed_since_send = false;
+    };
+    std::deque<Outgoing> outgoing_;
+    std::map<std::string, Parameter, std::less<>> parameters_;
     FaceMux face_;
     std::set<std::string> face_contributors_;
     Bytes sent_face_;
     bool face_dirty_ = false;
+    std::string avatar_id_;
     bool avatar_face_capable_ = false;
 };
 } // namespace host
