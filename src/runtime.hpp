@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -54,7 +55,10 @@ public:
     void observe_parameter(std::string_view address, Value value);
     void clear_avatar();
     void set_output_suspended(bool suspended);
-    bool output_suspended() const noexcept { return output_suspended_; }
+    bool transport_suspended() const noexcept { return output_suspended_; }
+    void set_user_paused(bool paused);
+    bool user_paused() const noexcept { return user_paused_; }
+    bool output_suspended() const noexcept { return transport_suspended() || user_paused(); }
     bool applies_to_avatar(const Module& module) const;
     void flush(const std::function<void(const Bytes&)>& send);
     void shutdown(const std::function<void(const Bytes&)>& send);
@@ -90,6 +94,7 @@ private:
     bool face_dirty_ = false;
     std::string avatar_id_;
     bool avatar_face_capable_ = false;
-    bool output_suspended_ = false;
+    bool output_suspended_ = false; // automatic peer/transport safety gate
+    bool user_paused_ = false;
 };
 } // namespace host

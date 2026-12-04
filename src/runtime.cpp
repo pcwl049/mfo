@@ -276,7 +276,7 @@ bool Runtime::reload() {
 
 void Runtime::route(const Module& module, const Route& binding, const Value& value,
                     std::string_view source_address) {
-    if (output_suspended_) return;
+    if (output_suspended()) return;
     if (binding.kind == RouteKind::osc) {
         if (binding.target == source_address) return;
         if (!player_parameter(binding.target)) {
@@ -357,7 +357,7 @@ void Runtime::update(std::string_view key, Value value, std::string_view source_
 }
 
 bool Runtime::publish(std::string_view key, Value value) {
-    if (output_suspended_) return false;
+    if (output_suspended()) return false;
     update(key, std::move(value), {});
     return true;
 }
@@ -365,6 +365,22 @@ bool Runtime::publish(std::string_view key, Value value) {
 void Runtime::set_output_suspended(bool suspended) {
     if (suspended && !output_suspended_) clear_avatar();
     output_suspended_ = suspended;
+}
+void Runtime::set_user_paused(bool paused) {
+    if (user_paused_ == paused) return;
+    user_paused_ = paused;
+    if (!paused) return;
+    // Pause only local output. Do not discard a confirmed peer, its avatar,
+    // or observed feedback, and never replay already queued control samples.
+    outgoing_.clear();
+    for (const auto& id : face_contributors_) face_.release(id);
+    face_contributors_.clear();
+    sent_face_.clear();
+    face_dirty_ = false;
+    std::erase_if(state_, [](const auto& entry) {
+        return entry.first != "osc:/avatar/change" &&
+               entry.first != "osc:/avatar/avatarfullfacetracking";
+    });
 }
 bool Runtime::applies_to_avatar(const Module& module) const {
     return module.avatar_ids.empty() || std::ranges::contains(module.avatar_ids, avatar_id_);
@@ -395,9 +411,9 @@ void Runtime::observe_parameter(std::string_view address, Value value) {
 }
 
 void Runtime::receive(const Message& msg) {
-    if (output_suspended_ && msg.address != "/avatar/change" && msg.address != "/avatar/avatarfullfacetracking") {
+    if (output_suspended() && msg.address != "/avatar/change" && msg.address != "/avatar/avatarfullfacetracking") {
         // Feedback remains authoritative. Control inputs received before the
-        // destination is confirmed are neither routed nor stored for replay.
+        // destination is confirmed or while the user pauses are not replayed.
         observe_parameter(msg.address, msg.value);
         return;
     }
@@ -424,6 +440,7 @@ void Runtime::receive(const Message& msg) {
 }
 
 void Runtime::flush(const std::function<void(const Bytes&)>& send) {
+    if (output_suspended()) return;
     while (!outgoing_.empty()) {
         const auto& item = outgoing_.front();
         send(item.packet);

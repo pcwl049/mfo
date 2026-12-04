@@ -290,6 +290,19 @@ void player_parameter_priority() {
         {"state":"dial","osc":"/avatar/parameters/Other"},{"state":"dial","osc":"/external-output"}]})");
     check(app.reload() && drain(app) == std::vector<Bytes>{encode("/external-output", 7)},
           "Reload replayed avatar assignments or broke unrelated OSC targets");
+    files.add("partner.json", R"({"schema":1,"id":"partner","name":"Partner","enabled":true,"routes":[
+        {"state":"partner","osc":"/avatar/parameters/Other"}]})");
+    app.reload();
+    app.publish("dial", 8);
+    app.publish("partner", 8);
+    app.set_enabled("external", false);
+    check(drain(app) == std::vector<Bytes>{encode("/avatar/parameters/Other", 8)}, "Stopping one matching intent canceled both");
+    app.set_enabled("external", true);
+    drain(app);
+    app.publish("dial", 9);
+    app.receive({"/avatar/parameters/Other", 5});
+    check(drain(app) == std::vector<Bytes>{encode("/external-output", 9)},
+          "Avatar feedback canceled an unrelated output");
 }
 
 void avatar_scope() {
@@ -321,6 +334,41 @@ void avatar_scope() {
     check(matches() && drain(app).empty(), "Second matching avatar saw stale inputs");
     app.clear_avatar();
     check(!matches(), "Disconnect retained prior scope");
+}
+
+void user_pause_independent_of_peer_safety() {
+    Fixture files;
+    files.add("pause.json", R"({"schema":1,"id":"pause","name":"Pause","enabled":true,"avatar_ids":["avatar-A"],
+       "routes":[{"state":"dial","osc":"/avatar/parameters/Volume"},{"state":"dial","face":"JawOpen"}]})");
+    Runtime app;
+    app.load(files.modules, files.config);
+    app.receive({"/avatar/change", std::string("avatar-A")});
+    app.receive({"/avatar/avatarfullfacetracking", true});
+    app.publish("dial", 15);
+    app.set_user_paused(true);
+    check(app.user_paused() && app.output_suspended() && !app.transport_suspended(),
+          "Manual pause changed transport state");
+    check(app.applies_to_avatar(app.modules().front()) && drain(app).empty(),
+          "Pausing lost confirmed avatar scope or kept queued output");
+    app.receive({"/avatar/parameters/Volume", 16});
+    check(app.observed_parameter("/avatar/parameters/Volume") &&
+          *app.observed_parameter("/avatar/parameters/Volume") == Value{16} &&
+          !app.publish("dial", 17), "Pause lost incoming feedback or accepted a control");
+    app.set_output_suspended(true);
+    app.receive({"/avatar/change", std::string("avatar-A")});
+    app.set_output_suspended(false);
+    check(app.output_suspended() && app.user_paused() && !app.transport_suspended() &&
+          drain(app).empty(), "Peer discovery cleared the user pause");
+    app.set_output_suspended(true);
+    app.receive({"/avatar/change", std::string("avatar-A")});
+    app.set_user_paused(false);
+    check(app.output_suspended() && app.transport_suspended() && !app.user_paused()
+          && !app.publish("dial", 19), "User resume bypassed peer interlock");
+    app.set_output_suspended(false);
+    check(!app.output_suspended() && drain(app).empty(), "Resume replayed stale input");
+    check(app.publish("dial", 20) &&
+          drain(app) == std::vector<Bytes>{encode("/avatar/parameters/Volume", 20)},
+          "Fresh input did not route on verified peer after resume");
 }
 
 void validation() {
@@ -356,6 +404,7 @@ int main() {
         routing_and_lifecycle();
         validation();
         player_parameter_priority();
+        user_pause_independent_of_peer_safety();
         avatar_scope();
         hot_edits();
         conflicting_id_edits();

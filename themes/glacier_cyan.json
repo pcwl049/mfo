@@ -1,0 +1,33 @@
+{
+  "meta": { "name": "Glacier Cyan Calm", "version": 4 },
+  "color": {
+    "bg": "#11161D", "surface": "#161C24", "surfaceGlass": "#1B232DE6",
+    "surfaceHover": "#222C38", "surfaceActive": "#283546",
+    "border": "#293444", "borderStrong": "#3A4B61",
+    "text": "#E6EEF6", "textMuted": "#8B9EB3", "textFaint": "#5D7085",
+    "accent": "#32BDF2", "accentHover": "#64CEF7", "accentText": "#0B1620",
+    "selection": "#202E3F", "selectionText": "#EDF5FC",
+    "danger": "#E8687A", "success": "#32BDF2", "warning": "#DCA655", "focusRing": "#32BDF2CC"
+  },
+  "radius": { "sm": 7, "md": 8, "lg": 12, "xl": 14, "full": 999 },
+  "space": { "xs": 4, "sm": 8, "md": 12, "lg": 16, "xl": 24 },
+  "font": { "family": "Inter", "familyCJK": "Microsoft YaHei", "size": { "sm": 12, "md": 14, "lg": 17, "xl": 22 } },
+  "motion": { "duration": { "fast": 120, "base": 180, "slow": 240 } },
+  "glass": {
+    "enabled": true, "liquid": true, "blurRadius": 20, "downsample": 4,
+    "noiseAmount": 0, "saturation": 1, "brightness": 1,
+    "material": {
+      "source": "wallpaper", "opacity": 0.97, "blurMix": 0.88,
+      "refractionHeight": 5, "refractionAmount": -4, "depthEffect": 0.04,
+      "dispersion": 0, "innerShadow": 0.02, "rimGlow": 0.03, "specular": 0.04, "specularPower": 32
+    }
+  },
+  "shadow": { "levels": [
+    { "level": 0, "y": 0, "blur": 0, "spread": 0, "color": "#050C1500" },
+    { "level": 1, "y": 1, "blur": 4, "spread": 0, "color": "#050C1520" },
+    { "level": 2, "y": 3, "blur": 10, "spread": -1, "color": "#050C152E" },
+    { "level": 3, "y": 6, "blur": 18, "spread": -3, "color": "#050C153B" },
+    { "level": 4, "y": 10, "blur": 28, "spread": -5, "color": "#050C154C" }
+  ] },
+  "density": "comfortable"
+}

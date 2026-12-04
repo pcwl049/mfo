@@ -18,6 +18,8 @@ public:
     void shutdown();
     void query_endpoint(int port);
     void retry_udp();
+    void set_user_paused(bool paused) { runtime.set_user_paused(paused); }
+    bool user_paused() const noexcept { return runtime.user_paused(); }
 
     Runtime runtime;
     QuerySnapshot query;

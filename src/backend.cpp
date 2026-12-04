@@ -65,7 +65,7 @@ void Backend::poll_query() {
                     throw std::runtime_error("OSCQuery endpoint points to this host");
                 const bool new_endpoint = query.http_port &&
                     (target != result.osc_port || query.http_port != result.http_port);
-                const bool confirming_avatar = runtime.output_suspended() && !avatar.empty();
+                const bool confirming_avatar = runtime.transport_suspended() && !avatar.empty();
                 // Some clients never expose avatar IDs through OSCQuery. A fresh read
                 // can reconfirm their exact existing endpoint, but cannot prove a move.
                 const bool same_anonymous_peer = !result.avatar_id && !query.avatar_id &&
@@ -131,7 +131,7 @@ void Backend::poll_query() {
     }
     if (!querying && (refresh_ || now >= query_after_)) {
         refresh_ = false;
-        if (!runtime.output_suspended()) udp_during_query_.clear();
+        if (!runtime.transport_suspended()) udp_during_query_.clear();
         pending_generation_ = generation_;
         pending_revision_ = capability_revision_;
         try {
@@ -233,14 +233,14 @@ void Backend::tick() {
                     if (msg.address == "/avatar/change") {
                         if (auto id = std::get_if<std::string>(&msg.value)) {
                             if (options_.discover && query.http_port) runtime.set_output_suspended(true);
-                            if (runtime.output_suspended()) query_status = "正在确认新头像的 OSC 端口，请在完成后重试操作";
+                            if (runtime.transport_suspended()) query_status = "正在确认新头像的 OSC 端口，请在完成后重试操作";
                             udp_during_query_.clear();
                             reset_avatar(*id);
                             refresh_ = true;
                         }
                     } else {
                         if (msg.address.starts_with("/avatar/parameters/")) {
-                            if (querying || runtime.output_suspended()) udp_during_query_.insert_or_assign(msg.address, msg.value);
+                            if (querying || runtime.transport_suspended()) udp_during_query_.insert_or_assign(msg.address, msg.value);
                             auto* known = runtime.observed_parameter(msg.address);
                             if (!known || *known != msg.value) avatar_state_dirty_ = true;
                         }

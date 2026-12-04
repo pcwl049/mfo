@@ -1,17 +1,15 @@
 #include "host_options.hpp"
+#include "module_store.hpp"
 #include "network.hpp"
 #include <charconv>
 #include "path_write_lock.hpp"
 #include "runtime.hpp"
 #include <algorithm>
-#include <array>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 
 namespace {
 namespace fs = std::filesystem;
@@ -26,40 +24,6 @@ std::string utf8(const fs::path& path) {
     return {value.begin(), value.end()};
 }
 
-class StagedManifest {
-public:
-    fs::path path;
-    void copy_from(const fs::path& source, const fs::path& directory) {
-        std::ifstream in(source, std::ios::binary);
-        if (!in) throw std::runtime_error("Cannot read manifest: " + utf8(source));
-        std::ofstream output;
-        for (unsigned serial = 0; ; ++serial) {
-            auto name = L".module-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
-                        std::to_wstring(serial) + L".tmp";
-            auto candidate = directory / name;
-            output.open(candidate, std::ios::binary | std::ios::noreplace);
-            if (output) { path = std::move(candidate); break; }
-            if (!fs::exists(candidate)) throw std::runtime_error("Cannot stage manifest in " + utf8(directory));
-        }
-        output.exceptions(std::ios::badbit | std::ios::failbit);
-        std::array<char, 16384> data;
-        do {
-            in.read(data.data(), data.size());
-            output.write(data.data(), in.gcount());
-        } while (in);
-        if (!in.eof()) throw std::runtime_error("Cannot copy manifest: " + utf8(source));
-        output.close();
-    }
-    void apply(const fs::path& destination, bool replace) {
-        DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
-        if (!MoveFileExW(path.c_str(), destination.c_str(), flags))
-            throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
-                                    "Cannot install manifest at " + utf8(destination));
-        path.clear();
-    }
-    ~StagedManifest() { if (!path.empty()) DeleteFileW(path.c_str()); }
-};
-
 // Runtime rejects duplicate IDs from its active catalogue. Include individually
 // valid rejected manifests when checking for an ambiguous mutation target.
 void check_conflicts(const host::Runtime& runtime, const std::string& id) {
@@ -70,13 +34,6 @@ void check_conflicts(const host::Runtime& runtime, const std::string& id) {
         if (rejected->id == id)
             throw std::runtime_error("Module ID is in conflict: " + id + " (" + utf8(issue.path) + ")");
     }
-}
-
-void verify_catalogue_target(const host::Module& target, const fs::path& directory) {
-    const auto attrs = GetFileAttributesW(target.path.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
-        !fs::equivalent(target.path.parent_path(), directory) || host::parse_manifest(target.path).id != target.id)
-        throw std::runtime_error("Module file is no longer a regular catalogue entry: " + utf8(target.path));
 }
 
 int execute(int argc, wchar_t** argv) {
@@ -115,6 +72,19 @@ int execute(int argc, wchar_t** argv) {
         if (!directory) directory = defaults.modules;
         if (!settings) settings = defaults.config;
     }
+    if (command == L"install" || command == L"update") {
+        const bool update = command == L"update";
+        auto result = update ? host::update_manifest(argv[arg], *directory, *settings)
+                             : host::install_manifest(argv[arg], *directory, *settings);
+        std::cout << (update ? "Updated " : "Installed ") << result.id << " at " << utf8(result.path) << '\n';
+        return 0;
+    }
+    if (command == L"remove") {
+        const auto id = utf8(fs::path(argv[arg]));
+        host::remove_manifest(id, *directory, *settings);
+        std::cout << "Removed " << id << '\n';
+        return 0;
+    }
     std::optional<host::PathWriteLock> catalog_lock;
     if (!listing) catalog_lock.emplace(*directory);
     host::Runtime runtime;
@@ -127,52 +97,13 @@ int execute(int argc, wchar_t** argv) {
             std::cerr << utf8(issue.path) << ": " << issue.message << '\n';
         return runtime.issues().empty() ? 0 : 1;
     }
-    if (command == L"install" || command == L"update") {
-        fs::create_directories(*directory);
-        fs::path source = argv[arg];
-        StagedManifest staged;
-        staged.copy_from(source, *directory);
-        auto module = host::parse_manifest(staged.path);
-        check_conflicts(runtime, module.id);
-        const auto& entries = runtime.modules();
-        auto match = std::ranges::find(entries, module.id, &host::Module::id);
-        fs::path destination;
-        bool update = command == L"update";
-        if (update) {
-            if (match == entries.end()) throw std::runtime_error("No installed module to update: " + module.id);
-            verify_catalogue_target(*match, *directory);
-            destination = match->path;
-        } else {
-            if (match != entries.end()) throw std::runtime_error("Module already installed: " + module.id);
-            // A prefix keeps every allowed ID, including Windows device names,
-            // usable as a regular filename and avoids trusting source filenames.
-            destination = *directory / ("module-" + module.id + ".json");
-        }
-        if (fs::exists(*settings) && fs::exists(destination) && fs::equivalent(*settings, destination))
-            throw std::runtime_error("Module target is the settings file");
-        auto normalized_dest = fs::weakly_canonical(destination).native();
-        auto normalized_config = fs::weakly_canonical(*settings).native();
-        if (CompareStringOrdinal(normalized_dest.c_str(), -1, normalized_config.c_str(), -1, TRUE) == CSTR_EQUAL)
-            throw std::runtime_error("Module target is the settings file");
-        staged.apply(destination, update);
-        std::cout << (update ? "Updated " : "Installed ") << module.id << " at " << utf8(destination) << '\n';
-        return 0;
-    }
     const auto id = utf8(fs::path(argv[arg]));
     check_conflicts(runtime, id);
     const auto& entries = runtime.modules();
     auto match = std::ranges::find(entries, id, &host::Module::id);
     if (match == entries.end()) throw std::runtime_error("Unknown module: " + id);
-    if (command == L"remove") {
-        verify_catalogue_target(*match, *directory);
-        if (!DeleteFileW(match->path.c_str()))
-            throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
-                                    "Cannot remove " + utf8(match->path));
-        std::cout << "Removed " << id << '\n';
-    } else {
-        runtime.set_enabled(id, command == L"enable");
-        std::cout << (command == L"enable" ? "Enabled " : "Disabled ") << id << '\n';
-    }
+    runtime.set_enabled(id, command == L"enable");
+    std::cout << (command == L"enable" ? "Enabled " : "Disabled ") << id << '\n';
     return 0;
 }
 }
