@@ -15,6 +15,7 @@ public:
     ReceiverService(const ReceiverService&) = delete;
     ReceiverService& operator=(const ReceiverService&) = delete;
     std::uint16_t http_port() const noexcept;
+    void set_catalog(const std::vector<std::string>& paths, std::string status);
     std::string publish_status() const;
 private:
     struct Impl;

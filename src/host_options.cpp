@@ -5,7 +5,7 @@
 #include <memory>
 namespace host {
 namespace fs = std::filesystem;
-Options options() {
+Options default_options() {
     wchar_t exe[32768]{};
     if (!GetModuleFileNameW(nullptr, exe, 32768)) throw std::runtime_error("Cannot locate executable");
     Options o;
@@ -14,6 +14,10 @@ Options options() {
     auto length = GetEnvironmentVariableW(L"LOCALAPPDATA", appdata, 32768);
     if (!length || length >= 32768) throw std::runtime_error("LOCALAPPDATA is missing");
     o.config = fs::path(appdata) / "VRChatOscHost" / "settings.json";
+    return o;
+}
+Options options() {
+    auto o = default_options();
     int count{};
     auto raw = CommandLineToArgvW(GetCommandLineW(), &count);
     if (!raw) throw std::runtime_error("Cannot read command line");

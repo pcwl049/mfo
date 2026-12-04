@@ -53,6 +53,12 @@ void run() {
         check(tree["CONTENTS"]["avatar"]["CONTENTS"]["change"]["TYPE"] == "s", "Missing avatar/change");
         check(get(http, "/avatar/avatarfullfacetracking?TYPE") == Json{{"TYPE", "T"}}, "Missing face capability");
         check(get(http, "/avatar/parameters/My%20Value?ACCESS") == Json{{"ACCESS", 2}}, "Missing manifest input");
+        service.set_catalog({"/external/new"}, R"({"revision":9})");
+        check(get(http, "/?MODULES") == Json{{"revision", 9}}, "Wrong module revision");
+        check(service.http_port() == http, "Reload changed HTTP port");
+        get(http, "/avatar/parameters/Test", 404);
+        check(get(http, "/external/new?ACCESS") == Json{{"ACCESS", 2}}, "New input missing");
+        check(get(http, "/avatar/change?TYPE") == Json{{"TYPE", "s"}}, "Official event lost on refresh");
         get(http, "/unknown", 404);
         get(http, "/avatar/change?VALUE", 404);
         check(slow->connect_to(http), "Slow client did not connect");

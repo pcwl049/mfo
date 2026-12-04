@@ -40,5 +40,6 @@ struct QuerySnapshot {
 // restricted to IPv4 loopback; HOST_INFO supplies only the target UDP port.
 QuerySnapshot query_vrchat(std::uint16_t http_port);
 QuerySnapshot discover_vrchat();
+std::string query_module_status(std::uint16_t http_port);
 
 } // namespace host

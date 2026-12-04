@@ -1,5 +1,6 @@
 #pragma once
 #include "host_options.hpp"
+#include "catalog_watcher.hpp"
 #include "network.hpp"
 #include "runtime.hpp"
 #include "receiver_service.hpp"
@@ -20,15 +21,17 @@ public:
 
     Runtime runtime;
     QuerySnapshot query;
-    std::string avatar, socket_error, receiver_error, query_status = "尚未查询";
+    std::string catalog_error, avatar, socket_error, receiver_error, query_status = "尚未查询";
     bool querying{};
     uint16_t listen{}, target{};
-    uint64_t sent{}, received{};
+    uint64_t sent{}, received{}, catalog_revision{};
     uint16_t http_port() const;
     std::string receiver_status() const;
 private:
     using Clock = std::chrono::steady_clock;
     Options options_;
+    CatalogWatcher watcher_;
+    std::vector<std::string> subscriptions() const;
     std::unique_ptr<UdpTransport> udp_;
     std::unique_ptr<ReceiverService> receiver_;
     std::future<QuerySnapshot> probe_;
@@ -38,6 +41,7 @@ private:
     uint16_t requested_http_{};
     bool closed_{}, refresh_{};
     void bind();
+    void publish_catalog();
     void reset_avatar(const std::string& id);
     void poll_query();
     void send(const Bytes& bytes);

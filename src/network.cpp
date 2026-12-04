@@ -40,6 +40,18 @@ Http checked_http(HINTERNET handle) {
     return Http(handle);
 }
 
+struct LocalHttp {
+    Http session, connection;
+    explicit LocalHttp(std::uint16_t port) {
+        if (!port) throw std::invalid_argument("HTTP port must be in 1..65535");
+        session = checked_http(WinHttpOpen(L"VRChat OSC Host/1", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+        if (!WinHttpSetTimeouts(session.get(), 1000, 1000, 1000, 1500))
+            fail("Setting OSCQuery timeouts", GetLastError());
+        connection = checked_http(WinHttpConnect(session.get(), L"127.0.0.1", port, 0));
+    }
+};
+
 nlohmann::json fetch(HINTERNET connection, const wchar_t* path, bool optional = false) {
     auto req = checked_http(WinHttpOpenRequest(connection, L"GET", path, nullptr,
                             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0));
@@ -205,12 +217,8 @@ std::optional<std::vector<std::uint8_t>> UdpTransport::receive() {
 }
 
 QuerySnapshot query_vrchat(std::uint16_t http_port) {
-    if (!http_port) throw std::invalid_argument("OSCQuery HTTP port must be in 1..65535");
-    auto session = checked_http(WinHttpOpen(L"VRChat OSC Host/1", WINHTTP_ACCESS_TYPE_NO_PROXY,
-                                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-    if (!WinHttpSetTimeouts(session.get(), 1000, 1000, 1000, 1500))
-        fail("Setting OSCQuery timeouts", GetLastError());
-    auto connection = checked_http(WinHttpConnect(session.get(), L"127.0.0.1", http_port, 0));
+    LocalHttp http(http_port);
+    const auto& connection = http.connection;
     const auto info = fetch(connection.get(), L"/?HOST_INFO");
     const auto& port = info.at("OSC_PORT");
     if (!port.is_number_unsigned() || port.get<std::uint64_t>() == 0 || port.get<std::uint64_t>() > 65535 ||
@@ -229,6 +237,29 @@ QuerySnapshot query_vrchat(std::uint16_t http_port) {
     auto capability = optional_value(connection.get(), L"/avatar/avatarfullfacetracking?VALUE");
     if (capability.is_boolean()) result.full_face_tracking = capability.get<bool>();
     return result;
+}
+
+std::string query_module_status(std::uint16_t http_port) {
+    LocalHttp http(http_port);
+    const auto doc = fetch(http.connection.get(), L"/?MODULES");
+    bool valid = false;
+    try {
+        const auto& modules = doc.at("modules").get_ref<const nlohmann::json::array_t&>();
+        const auto& issues = doc.at("issues").get_ref<const nlohmann::json::array_t&>();
+        valid = doc.at("schema").is_number_integer() && doc.at("schema") == 1 &&
+            doc.at("revision").is_number_unsigned() && doc.at("error").is_string() &&
+            std::ranges::all_of(modules, [](const auto& m) {
+                return m.at("id").is_string() && m.at("name").is_string() &&
+                    m.at("version").is_string() && m.at("enabled").is_boolean() && m.at("path").is_string();
+            }) &&
+            std::ranges::all_of(issues, [](const auto& i) {
+                return i.at("path").is_string() && i.at("message").is_string() && i.at("retained").is_boolean();
+            });
+    } catch (const nlohmann::json::exception&) {
+        // Missing fields or a non-object response are incompatible with this command.
+    }
+    if (!valid) throw std::runtime_error("Endpoint did not return a supported host module-status document");
+    return doc.dump(2);
 }
 
 QuerySnapshot discover_vrchat() {

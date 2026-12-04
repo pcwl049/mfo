@@ -12,7 +12,24 @@ Windows x64、C++23 的通用 VRChat OSC 宿主。桌面和控制台使用同一
 .\vrchat-osc-backend.exe --modules D:\OscModules
 ```
 
-模块的启用状态保存于 `%LOCALAPPDATA%\VRChatOscHost\settings.json`。删除程序目录不会删除该用户配置。调整清单内容后重新启动宿主。桌面界面可启停模块；控制台也读取相同的启用状态。
+## 管理外部模块
+
+`vrchat-osc-modules.exe` 与宿主放在同一目录，默认操作同一个 `modules/`，启停设置位于 `%LOCALAPPDATA%\VRChatOscHost\settings.json`。如果宿主使用自定义目录，管理命令也加上 `--modules D:\OscModules`。以下命令中的文件由模块作者提供，发布包保持空目录。
+
+```powershell
+.\vrchat-osc-modules.exe validate D:\Downloads\example.json
+.\vrchat-osc-modules.exe install D:\Downloads\example.json
+.\vrchat-osc-modules.exe list
+.\vrchat-osc-modules.exe enable example
+.\vrchat-osc-modules.exe update D:\Downloads\example-v2.json
+.\vrchat-osc-modules.exe disable example
+.\vrchat-osc-modules.exe remove example
+```
+
+- **查磁盘与查运行状态**。`list` 按磁盘文件列出 ID、启停状态、版本、路径和校验问题；`status HTTP端口` 查询正在运行的宿主，端口见控制台的 OSCQuery HTTP 一栏。返回 JSON，含当前清单代次、实际加载的版本、启用状态及逐文件诊断。程序也可在本机 GET `/?MODULES` 获取同一份只读快照。
+- **安装与更新**。两种操作都会先验证临时副本，再提交到目录。安装遇到相同 ID 会失败。更新以 ID 定位原文件，保留文件名与用户启停设置。可选的 `version` 是非空显示字符串；当前不做远程下载、依赖求解或自动升级。移除只删除选定清单，用户启停偏好保留。
+- **热加载与故障隔离**。Windows 文件变更通知驱动目录刷新，多次连续保存合并处理。安装、更新、启停、卸载都能在宿主运行中生效。坏文件独立报告；已加载模块的编辑无效时，当前进程继续沿用最后一次有效版本，修好后自动切换。冷启动时没有内存副本，错误文件会被跳过。重复 ID 会报告冲突。
+- **路由交接**。改动绑定或卸载会释放旧模块占用的面捕通道、撤销它尚未发出的消息。新绑定能读取已有状态，未变更模块不会因其他模块更新而重发。OSCQuery 输入树与运行时目录一起刷新，HTTP/UDP 端口保持稳定。
 
 ## 模块接口
 
@@ -25,6 +42,7 @@ Windows x64、C++23 的通用 VRChat OSC 宿主。桌面和控制台使用同一
   "schema": 1,
   "id": "example",
   "name": "Example",
+  "version": "1.0.0",
   "enabled": true,
   "routes": [
     {"state": "osc:/example/value", "osc": "/avatar/parameters/Output"},
@@ -55,7 +73,7 @@ Windows 的回环接口可能接受 DNS-SD 注册而无法被其他进程浏览�
 
 使用 Visual Studio 2022 17.14 或更新版本的 x64 Native Tools Command Prompt，安装 C++ 桌面开发、Windows SDK、Ninja 和 CMake 3.26+。首次配置会获取固定版本的 nlohmann/json。
 
-只构建后端及测试，无需 Mokufu、OpenGL 或 Python：
+构建后端与模块管理器无需 Mokufu 或 OpenGL。运行程序无需 Python；如已安装 Python，CTest 额外执行管理器和真实宿主的端到端测试：
 
 ```bat
 cmake -S . -B build-core -G Ninja -DCMAKE_BUILD_TYPE=Release -DHOST_BUILD_UI=OFF

@@ -1,4 +1,5 @@
 #include "backend.hpp"
+#include <nlohmann/json.hpp>
 #include "incoming.hpp"
 #include <algorithm>
 #include <set>
@@ -7,7 +8,7 @@
 namespace host {
 using namespace std::chrono_literals;
 
-Backend::Backend(Options options) : options_(std::move(options)) {
+Backend::Backend(Options options) : options_(std::move(options)), watcher_(options_.modules, options_.config) {
     runtime.load(options_.modules, options_.config);
     target = options_.target;
     requested_http_ = options_.query_port;
@@ -115,19 +116,59 @@ void Backend::poll_query() {
     }
 }
 
+std::vector<std::string> Backend::subscriptions() const {
+    std::set<std::string> paths;
+    for (const auto& module : runtime.modules())
+        for (const auto& route : module.routes)
+            if (route.state.starts_with("osc:/")) paths.insert(route.state.substr(4));
+    return {paths.begin(), paths.end()};
+}
+
+void Backend::publish_catalog() {
+    if (!receiver_) return;
+    auto utf8 = [](const std::filesystem::path& path) {
+        auto text = path.u8string();
+        return std::string(text.begin(), text.end());
+    };
+    auto modules = nlohmann::json::array();
+    for (const auto& m : runtime.modules())
+        modules.push_back({{"id", m.id}, {"name", m.name}, {"version", m.version},
+                           {"enabled", m.enabled}, {"path", utf8(m.path)}});
+    auto issues = nlohmann::json::array();
+    for (const auto& i : runtime.issues())
+        issues.push_back({{"path", utf8(i.path)}, {"message", i.message}, {"retained", i.retained}});
+    nlohmann::json view = {{"schema", 1}, {"revision", catalog_revision}, {"modules", std::move(modules)},
+                           {"issues", std::move(issues)}, {"error", catalog_error}};
+    receiver_->set_catalog(subscriptions(), view.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+}
+
 void Backend::tick() {
     if (closed_) return;
+    if (watcher_.changed()) {
+        try {
+            runtime.reload();
+            if (runtime.needs_rescan()) watcher_.retry();
+            catalog_error.clear();
+        } catch (const std::exception& e) {
+            if (catalog_error != e.what()) {
+                catalog_error = e.what();
+                publish_catalog();
+            }
+            watcher_.retry();
+        }
+    }
+    if (catalog_revision != runtime.revision()) {
+        catalog_revision = runtime.revision();
+        publish_catalog();
+    }
     const auto now = Clock::now();
     try {
         if (!udp_ && now >= bind_after_) bind();
         if (udp_ && !receiver_ && !options_.smoke && now >= receiver_after_) {
             try {
-                std::set<std::string> paths;
-                for (const auto& module : runtime.modules())
-                    for (const auto& route : module.routes)
-                        if (route.state.starts_with("osc:/")) paths.insert(route.state.substr(4));
-                receiver_ = std::make_unique<ReceiverService>(listen, std::vector<std::string>(paths.begin(), paths.end()),
+                receiver_ = std::make_unique<ReceiverService>(listen, subscriptions(),
                     options_.advertise, options_.multicast_interfaces);
+                publish_catalog();
                 receiver_error.clear();
             } catch (const std::exception& e) { receiver_error = e.what(); receiver_after_ = now + 5s; }
         }

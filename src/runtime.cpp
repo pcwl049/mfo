@@ -1,4 +1,5 @@
 #include "runtime.hpp"
+#include "path_write_lock.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cmath>
@@ -19,9 +20,21 @@ namespace {
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
 
+bool same_filename(const fs::path& a, const fs::path& b) {
+#ifdef _WIN32
+    return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+#else
+    return a == b;
+#endif
+}
+
 Json read_json(const fs::path& path) {
     std::ifstream input(path, std::ios::binary);
-    if (!input) throw std::runtime_error("Cannot open " + path.string());
+    if (!input) {
+        const auto name = path.u8string();
+        throw std::ios_base::failure("Cannot open " + std::string(name.begin(), name.end()));
+    }
+    input.exceptions(std::ios::badbit);
     return Json::parse(input);
 }
 
@@ -45,11 +58,15 @@ void check_schema(const Json& json) {
         throw std::runtime_error("Unsupported schema version");
 }
 
-Module parse_module(const fs::path& path) {
+} // namespace
+
+Module parse_manifest(const fs::path& path) {
     const auto json = read_json(path);
-    fields(json, {"schema", "id", "name", "description", "enabled", "pending_validation", "routes"});
+    fields(json, {"schema", "id", "name", "description", "enabled", "pending_validation", "routes", "version"});
     check_schema(json);
     Module mod;
+    mod.path = fs::absolute(path).lexically_normal();
+    if (json.contains("version")) mod.version = text_field(json, "version");
     mod.id = text_field(json, "id");
     if (mod.id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789._-") != std::string::npos)
         throw std::runtime_error("Module id must use lowercase ASCII letters, digits, ., _ or -");
@@ -88,6 +105,7 @@ Module parse_module(const fs::path& path) {
     return mod;
 }
 
+namespace {
 Json read_settings(const fs::path& path) {
     if (!fs::exists(path)) return Json{{"schema", 1}, {"enabled", Json::object()}};
     auto settings = read_json(path);
@@ -99,8 +117,11 @@ Json read_settings(const fs::path& path) {
 
 void save_config(const fs::path& path, std::string_view id, bool enabled) {
     // Preserve settings for temporarily absent manifests and other host options.
+    PathWriteLock lock(path);
     auto settings = read_settings(path);
-    settings["enabled"][std::string(id)] = enabled;
+    auto& flags = settings["enabled"];
+    if (flags.contains(id) && flags.at(id) == enabled) return;
+    flags[std::string(id)] = enabled;
     if (path.has_parent_path()) fs::create_directories(path.parent_path());
     auto temp = path;
 #ifdef _WIN32
@@ -139,32 +160,103 @@ std::optional<uint8_t> face_byte(const Value& value) {
 void Runtime::load(const fs::path& directory, const fs::path& config_file) {
     if (!config_file_.empty()) throw std::logic_error("Runtime already loaded");
     if (config_file.empty()) throw std::invalid_argument("A config file path is required");
-    std::vector<Module> found;
-    // An installation with no external modules can still receive OSC and
-    // discover avatars. Surface directory/access errors for existing paths.
-    const auto entries = fs::exists(directory) ? fs::directory_iterator(directory) : fs::directory_iterator{};
-    for (const auto& entry : entries) {
-        if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
-        try {
-            found.push_back(parse_module(entry.path()));
-        } catch (const std::exception& error) {
-            throw std::runtime_error(entry.path().filename().string() + ": " + error.what());
+    directory_ = fs::absolute(directory).lexically_normal();
+    config_file_ = fs::absolute(config_file).lexically_normal();
+    reload();
+}
+
+bool Runtime::reload() {
+    if (config_file_.empty()) throw std::logic_error("Runtime not initialized");
+    needs_rescan_ = false;
+    auto diagnostic = [&](const std::exception& error) -> std::string {
+        if (dynamic_cast<const std::system_error*>(&error)) needs_rescan_ = true;
+        // ModuleIssue.path already identifies the Unicode path. Filesystem
+        // what() can contain system-codepage text, unsuitable for a UTF-8 UI.
+        if (auto fs_error = dynamic_cast<const fs::filesystem_error*>(&error))
+            return "Cannot read filesystem entry (error " + std::to_string(fs_error->code().value()) + ")";
+        return error.what();
+    };
+    std::map<fs::path, const Module*> previous;
+    for (const auto& module : modules_) previous.emplace(module.path, &module);
+    std::map<fs::path, Module> chosen;
+    std::map<fs::path, ModuleIssue> problems;
+
+    // A rejected edit keeps that file's previous working declaration.
+    auto reject = [&](const fs::path& path, const std::string& message) {
+        if (problems.contains(path)) return;
+        auto old = previous.find(path);
+        if (old == previous.end()) chosen.erase(path);
+        else chosen.insert_or_assign(path, *old->second);
+        problems.emplace(path, ModuleIssue{path, message, old != previous.end()});
+    };
+    // A failed directory/config read isn't proof that all modules were removed.
+    // Keep the active catalog until a complete scan can commit.
+    auto scan_error = [&](const fs::path& path, const std::exception& error) {
+        std::vector<ModuleIssue> issues{{path, diagnostic(error), !modules_.empty()}};
+        if (issues == issues_) return false;
+        issues_ = std::move(issues);
+        ++revision_;
+        return true;
+    };
+    Json settings;
+    try { settings = read_settings(config_file_); }
+    catch (const std::exception& e) { return scan_error(config_file_, e); }
+
+    try {
+        const auto entries = fs::exists(directory_) ? fs::directory_iterator(directory_) : fs::directory_iterator{};
+        for (const auto& entry : entries) {
+            const auto& path = entry.path();
+            if (!same_filename(path.extension(), ".json") || same_filename(path, config_file_)) continue;
+            try {
+                if (!entry.is_regular_file()) continue;
+                auto module = parse_manifest(path);
+                module.enabled = settings.at("enabled").value(module.id, module.enabled);
+                chosen.emplace(path, std::move(module));
+            } catch (const std::exception& e) { reject(path, diagnostic(e)); }
         }
-    }
-    std::ranges::sort(found, {}, &Module::id);
-    for (size_t i = 1; i < found.size(); ++i)
-        if (found[i].id == found[i - 1].id) throw std::runtime_error("Duplicate module: " + found[i].id);
-    if (fs::exists(config_file)) {
-        try {
-            const auto config = read_settings(config_file);
-            const auto& flags = config.at("enabled");
-            for (auto& module : found) module.enabled = flags.value(module.id, module.enabled);
-        } catch (const std::exception& error) {
-            throw std::runtime_error(config_file.string() + ": " + error.what());
+    } catch (const fs::filesystem_error& e) { return scan_error(directory_, e); }
+
+    // Restoring an old declaration can reintroduce another ID into contention.
+    // Each pass rejects at least one candidate; previously active IDs are unique.
+    for (;;) {
+        std::map<std::string, std::vector<fs::path>> owners;
+        for (const auto& [path, module] : chosen) owners[module.id].push_back(path);
+        bool conflict = false;
+        for (const auto& [id, paths] : owners) {
+            if (paths.size() < 2) continue;
+            conflict = true;
+            for (const auto& path : paths) reject(path, "Duplicate module ID: " + id);
         }
+        if (!conflict) break;
     }
-    modules_ = std::move(found);
-    config_file_ = config_file;
+
+    std::vector<Module> next;
+    for (auto& [path, module] : chosen) {
+        // A disabled override also applies to a retained, last-good declaration.
+        const auto& flags = settings.at("enabled");
+        auto flag = flags.find(module.id);
+        if (flag != flags.end() && flag->is_boolean()) module.enabled = flag->get<bool>();
+        next.push_back(std::move(module));
+    }
+    std::ranges::sort(next, {}, &Module::id);
+    std::vector<ModuleIssue> issues;
+    for (auto& [path, issue] : problems) issues.push_back(std::move(issue));
+    if (next == modules_ && issues == issues_) return false;
+
+    // Metadata-only edits and unrelated diagnostics never replay OSC values.
+    auto keeps_bindings = [](const auto& catalog, const Module& module) {
+        const auto it = std::ranges::lower_bound(catalog, module.id, {}, &Module::id);
+        return it != catalog.end() && it->id == module.id && it->enabled &&
+               it->path == module.path && it->routes == module.routes;
+    };
+    for (const auto& old : modules_)
+        if (old.enabled && !keeps_bindings(next, old)) release(old);
+    for (const auto& module : next)
+        if (module.enabled && !keeps_bindings(modules_, module)) replay(module);
+    modules_ = std::move(next);
+    issues_ = std::move(issues);
+    ++revision_;
+    return true;
 }
 
 void Runtime::route(const Module& module, const Route& binding, const Value& value,
@@ -181,22 +273,28 @@ void Runtime::route(const Module& module, const Route& binding, const Value& val
 void Runtime::set_enabled(std::string_view id, bool enabled) {
     auto it = std::ranges::find(modules_, id, &Module::id);
     if (it == modules_.end()) throw std::invalid_argument("Unknown module: " + std::string(id));
-    if (it->enabled == enabled) return;
     save_config(config_file_, id, enabled);
+    if (it->enabled == enabled) return;
     it->enabled = enabled;
-    if (!enabled) {
-        std::erase_if(outgoing_, [&](const auto& item) { return item.first == id; });
-        if (face_contributors_.erase(it->id)) {
-            face_.release(id);
-            face_dirty_ = true;
-        }
-        return;
+    ++revision_;
+    if (enabled) replay(*it);
+    else release(*it);
+}
+
+void Runtime::release(const Module& module) {
+    std::erase_if(outgoing_, [&](const auto& item) { return item.first == module.id; });
+    if (face_contributors_.erase(module.id)) {
+        face_.release(module.id);
+        face_dirty_ = !sent_face_.empty() || !face_contributors_.empty();
     }
-    for (const auto& binding : it->routes) {
+}
+
+void Runtime::replay(const Module& module) {
+    for (const auto& binding : module.routes) {
         auto current = state_.find(binding.state);
         if (current != state_.end()) {
             const auto key = std::string_view(current->first);
-            route(*it, binding, current->second, key.starts_with("osc:") ? key.substr(4) : std::string_view{});
+            route(module, binding, current->second, key.starts_with("osc:") ? key.substr(4) : std::string_view{});
         }
     }
 }

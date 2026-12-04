@@ -7,5 +7,6 @@ struct Options {
     std::uint16_t listen = 9001, target = 9000, query_port = 0;
     bool discover = true, smoke = false, auto_port = true, advertise = true, multicast_interfaces = false;
 };
+Options default_options();
 Options options();
 }

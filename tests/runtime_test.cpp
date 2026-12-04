@@ -132,9 +132,103 @@ void external_module_arbitration() {
     app.clear_avatar();
     app.receive({"/avatar/avatarfullfacetracking", true});
     check(!app.state().contains("backup") && drain(app).empty(), "Reset retained previous avatar claims or queue");
+    Runtime other_process;
+    other_process.load(files.modules, files.config);
+    other_process.set_enabled("source-a", false);
+    // This process still believes source-a is enabled. Its explicit user
+    // action must compare against disk rather than short-circuit locally.
+    app.set_enabled("source-a", true);
+    check(other_process.reload() && other_process.modules().front().enabled, "Stale instance lost explicit enable");
     const auto saved = nlohmann::json::parse(std::ifstream(files.config));
     check(saved["enabled"]["absent"] == true && saved["other_setting"] == "preserve",
           "Saving an installed module erased other settings");
+}
+
+void hot_edits() {
+    Fixture files;
+    Runtime app;
+    app.load(files.modules, files.config);
+    const std::string old = R"({"schema":1,"id":"a","name":"First","enabled":true,"routes":[
+        {"state":"amount","osc":"/old"},{"state":"amount","face":"JawOpen"}]})";
+    const std::string updated = R"({"schema":1,"id":"a","name":"First","version":"2","enabled":true,"routes":[
+        {"state":"amount","osc":"/new"},{"state":"amount","face":"TongueOut"}]})";
+    app.publish("amount", 77);
+    app.receive({"/avatar/avatarfullfacetracking", true});
+    files.add("primary.json", old);
+    check(app.reload() && app.issues().empty() && app.modules().front().version.empty(), "Hot install failed");
+    const auto parsed = parse_manifest(files.modules / "primary.json");
+    check(parsed.path == fs::absolute(files.modules / "primary.json"), "Missing absolute manifest path");
+    FaceMux expected;
+    expected.set("fixture", "JawOpen", 0, 77);
+    check(drain(app) == std::vector<Bytes>{encode("/old", 77), expected.packet()}, "Install missed stored state");
+    check(!app.reload() && drain(app).empty(), "Unchanged scan resent state");
+
+    files.add("primary.json", "{");
+    check(app.reload() && !app.needs_rescan() && app.issues().size() == 1 && app.issues()[0].retained, "Invalid edit discarded active module");
+    check(!app.reload() && drain(app).empty(), "Repeated invalid edit replayed output");
+    app.publish("amount", 91);
+    // Lexically earlier file must not capture a still-live module ID.
+    files.add("a-duplicate.json", updated);
+    check(app.reload() && app.modules().front().path == parsed.path && app.issues().size() == 2, "Duplicate stole retained ID");
+    fs::remove(files.modules / "a-duplicate.json");
+    files.add("primary.json", updated);
+    check(app.reload() && app.issues().empty() && app.modules().front().version == "2", "Valid repair failed");
+    expected.release("fixture");
+    expected.set("fixture", "TongueOut", 0, 91);
+    check(drain(app) == std::vector<Bytes>{encode("/new", 91), expected.packet()},
+          "Route update leaked obsolete queued write or face claim");
+
+    auto metadata = updated;
+    metadata.replace(metadata.find("First"), 5, "Revised");
+    files.add("primary.json", metadata);
+    check(app.reload() && drain(app).empty(), "Metadata edit replayed bindings");
+    app.publish("amount", 42);
+    fs::remove(files.modules / "primary.json");
+    check(app.reload() && app.modules().empty(), "Hot uninstall failed");
+    expected.release("fixture");
+    check(drain(app) == std::vector<Bytes>{expected.packet()}, "Uninstalled module retained queued writes or claims");
+
+    files.add("new.json", updated);
+    app.reload();
+    app.set_enabled("a", false);
+    files.add("new.json", old);
+    check(app.reload() && !app.modules().front().enabled, "Manifest edit overrode persisted user choice");
+}
+
+void conflicting_id_edits() {
+    Fixture files;
+    auto manifest = [](const char* id) {
+        return nlohmann::json{{"schema", 1}, {"id", id}, {"name", "Input"}, {"routes", nlohmann::json::array()}}.dump();
+    };
+    files.add("one.json", manifest("one"));
+    files.add("two.json", manifest("two"));
+    Runtime app;
+    app.load(files.modules, files.config);
+    // Rejecting two files that both claim "new" restores ID "one", which
+    // conflicts with the otherwise valid rename in two.json.
+    files.add("one.json", manifest("new"));
+    files.add("two.json", manifest("one"));
+    files.add("added.json", manifest("new"));
+    check(app.reload() && app.issues().size() == 3 && app.modules().size() == 2,
+          "Conflicting renames failed to preserve the previous catalog");
+    for (const auto& module : app.modules())
+        check(module.path.stem() == module.id, "Duplicate path took another module's ID");
+    check(!app.reload(), "Conflict result depends on scan order");
+}
+
+void unavailable_directory() {
+    Fixture files;
+    files.add("external.JSON", R"({"schema":1,"id":"external","name":"External","routes":[]})");
+    Runtime app;
+    app.load(files.modules, files.config);
+    check(app.modules().size() == 1 && !app.needs_rescan(), "Uppercase JSON extension not discovered");
+    fs::rename(files.modules, files.root / "aside");
+    std::ofstream(files.modules) << "not a directory";
+    check(app.reload() && app.needs_rescan() && app.modules().size() == 1 && app.issues().front().retained,
+          "Unavailable directory dropped catalog or did not schedule retry");
+    fs::remove(files.modules);
+    fs::rename(files.root / "aside", files.modules);
+    check(app.reload() && !app.needs_rescan() && app.issues().empty(), "Recovered directory still needs retry");
 }
 
 void validation() {
@@ -143,12 +237,17 @@ void validation() {
     auto rejects = [&](const std::string& bad) {
         files.add("bad.json", bad);
         Runtime app;
-        try { app.load(files.modules, files.config); }
-        catch (const std::exception&) { return app.modules().empty(); }
-        return false;
+        app.load(files.modules, files.config);
+        return app.modules().size() == 1 && app.modules().front().id == "a" &&
+               app.issues().size() == 1 && !app.issues().front().retained;
     };
-    check(rejects("{"), "Malformed JSON accepted");
-    check(rejects(R"({"schema":1,"id":"a","name":"Duplicate","routes":[]})"), "Duplicate id accepted");
+    check(rejects("{"), "Malformed JSON disrupted healthy module");
+    check(rejects(R"({"schema":1,"id":"b","name":"Bad version","version":"","routes":[]})"),
+          "Empty version accepted");
+    files.add("bad.json", R"({"schema":1,"id":"a","name":"Duplicate","routes":[]})");
+    Runtime duplicates;
+    duplicates.load(files.modules, files.config);
+    check(duplicates.modules().empty() && duplicates.issues().size() == 2, "Cold duplicate arbitrarily accepted");
     check(rejects(R"({"schema":1,"id":"b","name":"Unknown","routes":[{"state":"x","face":"UnverifiedKey"}]})"),
           "Unknown semantic key accepted");
     check(rejects(R"({"schema":1,"id":"b","name":"Reserved","routes":[{"state":"x","osc":")" +
@@ -160,6 +259,9 @@ int main() {
     try {
         routing_and_lifecycle();
         validation();
+        hot_edits();
+        conflicting_id_edits();
+        unavailable_directory();
         external_module_arbitration();
         return 0;
     } catch (const std::exception& error) {
