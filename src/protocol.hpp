@@ -26,6 +26,7 @@ inline constexpr std::string_view face_address = "/tracking/face/v1";
 
 class FaceMux {
 public:
+    static std::size_t key_index(std::string_view key);
     static bool valid_key(std::string_view key);
     void set(std::string module, std::string key, int priority, std::uint8_t value);
     void release(std::string_view module);

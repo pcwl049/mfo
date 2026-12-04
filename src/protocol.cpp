@@ -190,8 +190,12 @@ std::optional<Message> decode(std::span<const std::uint8_t> bytes) {
     return message;
 }
 
+std::size_t FaceMux::key_index(std::string_view key) {
+    return static_cast<std::size_t>(std::find(face_keys.begin(), face_keys.end(), key) - face_keys.begin());
+}
+
 bool FaceMux::valid_key(std::string_view key) {
-    return std::find(face_keys.begin(), face_keys.end(), key) != face_keys.end();
+    return key_index(key) < face_keys.size();
 }
 
 void FaceMux::set(std::string module, std::string key, int priority, std::uint8_t value) {

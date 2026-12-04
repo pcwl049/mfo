@@ -68,11 +68,11 @@ struct Peer {
 };
 
 // Independent wire fixture: one big-endian blob length, 102 keys, two padding bytes.
-Bytes jaw_frame(std::uint8_t jaw_open) {
+Bytes hyperform_frame(std::uint8_t example_value) {
     Bytes packet{'/', 't', 'r', 'a', 'c', 'k', 'i', 'n', 'g', '/', 'f', 'a', 'c', 'e', '/', 'v', '1', 0, 0, 0,
                  ',', 'b', 0, 0, 0, 0, 0, 102};
     packet.resize(132);
-    packet[28 + 36] = jaw_open;
+    packet[28 + 94] = example_value;
     return packet;
 }
 
@@ -111,7 +111,7 @@ void run(const fs::path& modules) {
     flush();
     check(!peer.read(40), "unknown avatar received a frame");
     from_vrchat("/avatar/avatarfullfacetracking", true);
-    check(peer.read(2000) == jaw_frame(128), "enabled module did not send complete frame");
+    check(peer.read(2000) == hyperform_frame(128), "enabled module did not send complete frame");
 
     from_vrchat("/avatar/change", std::string("avtr_fixture"));
     check(!runtime.state().contains("hyperform.demo"), "previous avatar state persisted");
@@ -120,11 +120,23 @@ void run(const fs::path& modules) {
     flush();
     check(!peer.read(40), "unsupported avatar received a frame");
     from_vrchat("/avatar/avatarfullfacetracking", true);
-    check(peer.read(2000) == jaw_frame(255), "new avatar did not receive fresh state");
+    check(peer.read(2000) == hyperform_frame(255), "new avatar did not receive fresh state");
 
+    runtime.set_enabled("moekoe", true);
+    Bytes glyphs(102, 64);
+    check(runtime.plugin_face(glyphs), "Bundled lyric adapter did not accept frame");
+    flush();
+    auto combined = peer.read(2000);
+    auto expected = hyperform_frame(255);
+    for (size_t index = 0; index < 102; ++index)
+        if (index < 94 || index > 99) expected[28 + index] = 64;
+    check(combined == expected, "Bundled MoeKoe manifest must reserve all six Hyperform channels");
+    runtime.set_enabled("moekoe", false);
+    flush();
+    check(peer.read(2000) == hyperform_frame(255), "Stopping plugin must keep Hyperform active");
     runtime.set_enabled("hyperform", false);
     flush();
-    check(peer.read(2000) == jaw_frame(0), "disable did not release JawOpen");
+    check(peer.read(2000) == hyperform_frame(0), "disable did not release TongueSquish");
     check(!peer.read(40), "more than one release frame");
 }
 } // namespace

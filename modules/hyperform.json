@@ -6,6 +6,6 @@
   "enabled": false,
   "pending_validation": true,
   "routes": [
-    { "state": "hyperform.demo", "face": "JawOpen", "priority": 10 }
+    { "state": "hyperform.demo", "face": "TongueSquish", "priority": 10 }
   ]
 }

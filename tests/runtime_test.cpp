@@ -96,6 +96,67 @@ void routing_and_lifecycle() {
     check(final_frames.size() == 1, "Idle shutdown sent a frame");
 }
 
+Bytes bundle(const std::vector<Bytes>& messages) {
+    Bytes result{'#','b','u','n','d','l','e',0, 0,0,0,0,0,0,0,1};
+    for (const auto& msg : messages) {
+        auto n = static_cast<std::uint32_t>(msg.size());
+        for (int shift : {24, 16, 8, 0}) result.push_back(static_cast<std::uint8_t>(n >> shift));
+        result.insert(result.end(), msg.begin(), msg.end());
+    }
+    return result;
+}
+
+void plugin_routing() {
+    Fixture files;
+    files.add("moekoe.json", R"({"schema":1,"builtin":"moekoe","id":"moekoe","name":"MoeKoeOsc",
+        "face_channels":["JawOpen","EyeClosedRight"],"face_priority":3,"routes":[]})");
+    files.add("other.json", R"({"schema":1,"id":"other","name":"Hyperform","enabled":true,"routes":[
+        {"state":"a","face":"TongueSquish"},{"state":"a","face":"TongueFlat"},
+        {"state":"a","face":"TongueTwistRight"},{"state":"a","face":"TongueTwistLeft"},
+        {"state":"a","face":"SoftPalateClose"},{"state":"a","face":"ThroatSwallow"}]})");
+    Runtime app;
+    app.load(files.modules, files.config);
+    const Bytes valid = bundle({encode("/avatar/parameters/Ktv/B95_3", 27),
+                                encode("/avatar/parameters/Ktv/A6", true)});
+    const Bytes active = bundle({encode("/avatar/parameters/VS_Active", true)});
+    Bytes frame(102, 91);
+    check(!app.moekoe_enabled() && !app.plugin_packet(valid) && !app.plugin_face(frame), "Disabled adapter");
+    app.set_enabled("moekoe", true);
+    check(app.moekoe_enabled() && app.plugin_packet(valid), "Valid local bank bundle");
+    check(!app.plugin_packet(bundle({encode("/avatar/parameters/Ktv/Show", true), FaceMux{}.packet()})),
+          "Embedded face blob escaped validation");
+    check(!app.plugin_packet(encode("/avatar/parameters/Ktv/Probe", 1)), "Wrong KTV scalar type");
+    check(!app.plugin_packet(encode("/avatar/parameters/Ktv/B96_0", 1)), "Unknown bank address");
+    auto truncated = valid;
+    truncated.pop_back();
+    check(!app.plugin_packet(truncated), "Truncated bundle");
+    check(drain(app) == std::vector<Bytes>{valid}, "Bundle must remain atomic, invalid packets discarded");
+    check(!app.plugin_face(Bytes(101)) && app.plugin_face(frame), "Invalid face payload length");
+    app.publish("a", 175);
+    check(drain(app).empty(), "Capability gate");
+    app.receive({"/avatar/avatarfullfacetracking", true});
+    auto merged = drain(app);
+    check(merged.size() == 1 && merged[0].size() == 132, "Expected one combined face datagram");
+    for (size_t index = 0; index < 102; ++index) {
+        int expected = index >= 94 && index <= 99 ? 175 : (index == 8 || index == 36 ? 91 : 0);
+        check(merged[0][28 + index] == expected, "Overwrote unowned key");
+    }
+    check(app.plugin_face(frame) && drain(app) == merged, "Display heartbeat must survive arbitration");
+    check(app.plugin_packet(active) && drain(app) == std::vector<Bytes>{active}, "Voxel controls");
+    app.set_enabled("moekoe", false);
+    app.plugin_stopped();
+    auto stopped = drain(app);
+    check(stopped.size() == 4 && stopped.front() == encode("/avatar/parameters/VS_Active", false),
+          "Disabling active voxel display must close it");
+    for (size_t index = 0; index < 102; ++index)
+        check(stopped.back()[28 + index] == (index >= 94 && index <= 99 ? 175 : 0), "Release corrupted other owner");
+    app.set_enabled("moekoe", true);
+    check(app.plugin_face(frame) && app.plugin_packet(valid), "Restart");
+    app.receive({"/avatar/change", std::string("avtr_new")});
+    app.receive({"/avatar/avatarfullfacetracking", true});
+    check(drain(app).empty(), "Switched avatars must discard prior plugin outputs");
+}
+
 void validation() {
     Fixture files;
     files.add("good.json", R"({"schema":1,"id":"a","name":"Good","enabled":true,"routes":[]})");
@@ -119,6 +180,7 @@ int main() {
     try {
         routing_and_lifecycle();
         validation();
+        plugin_routing();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
