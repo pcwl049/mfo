@@ -99,24 +99,3 @@ cmake -S . -B build-core -G Ninja -DCMAKE_BUILD_TYPE=Release -DHOST_BUILD_UI=OFF
 cmake --build build-core
 ctest --test-dir build-core --output-on-failure
 ```
-
-</details>
-
-## 发布更新
-
-版本号统一取自 `CMakeLists.txt`。用对应提交创建 GitHub 稳定版 Release（例如标签 `v0.1.0`），上传打包脚本生成的 `MFO-Setup-0.1.0-x64.exe` 后再公开该 Release。更新器从公开的 GitHub API 读取最新稳定版本、安装包字节数和 GitHub 生成的 SHA-256，不需要用户登录。
-
-
-### 将版本公告放在自己的服务器
-
-服务器只需用 HTTPS 提供一个静态 JSON 公告：
-
-```json
-{"schema":1,"version":"0.1.0"}
-```
-
-没有稳定版时用 `{"schema":1,"version":null}`。默认使用 `https://101-37-64-57.sslip.io/latest.json`。可通过 CMake 的 `MFO_UPDATE_FEED_URL` 指定其他固定 HTTPS 地址，或显式设为空以使用 GitHub 的最新稳定版。已配置服务器时，公告失败会报告检查失败，客户端不会绕过该发布渠道。
-
-先在 `pcwl049/mfo` 创建 `v0.1.0` 稳定版并上传对应安装包，再原子替换服务器上的公告文件。公告只接受模式版本和数字版本号。得知更高版本后，客户端向 GitHub 的固定仓库查询对应标签，检查其稳定版身份及安装包的文件名、大小、SHA-256。安装包仍由 GitHub 提供，校验通过后才可启动安装。
-
-部署时只开放静态文件的读取，用独立发布权限控制文件修改。可以在现有反向代理或 CDN 上为该路径添加缓存和限流。版本公告服务被篡改时仍可能隐藏或延迟更新，因此需要监控文件与实际 GitHub 发布版本是否一致。安装包真实性依赖 GitHub 发布权限，SHA-256 校验不等同于 Windows 代码签名。
