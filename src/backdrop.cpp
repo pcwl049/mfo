@@ -1,4 +1,6 @@
 #include "backdrop.hpp"
+#include <windows.h>
+#include <dwmapi.h>
 
 #include <glad/gl.h>
 #include <mokufu/glass.h>
@@ -8,20 +10,60 @@
 #include <vector>
 
 namespace host {
+namespace { bool live_requested{}, live_active{}; }
+void set_composition_material(bool v){live_active=v;}
+bool native_backdrop_active() { return live_active; }
+void configure_native_backdrop(bool enabled) { live_requested = enabled; }
+bool native_backdrop_requested() { return live_requested; }
+
+// DWM owns the entire backdrop. MFO never receives its pixels.
+bool update_native_backdrop(HWND hwnd, bool framebuffer) {
+    DWORD transparency = 0, size = sizeof(transparency);
+    HIGHCONTRASTW contrast{sizeof(contrast)};
+    BOOL composed = FALSE;
+    const bool allowed = framebuffer && hwnd &&
+        SUCCEEDED(DwmIsCompositionEnabled(&composed)) && composed &&
+        SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+        !(contrast.dwFlags & HCF_HIGHCONTRASTON) &&
+        RegGetValueW(HKEY_CURRENT_USER, LR"(Software\Microsoft\Windows\CurrentVersion\Themes\Personalize)",
+            L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &transparency, &size) == ERROR_SUCCESS &&
+        transparency != 0;
+    static HWND prior_hwnd{};
+    static bool prior_allowed{};
+    if (hwnd != prior_hwnd || allowed != prior_allowed) {
+        prior_hwnd = hwnd;
+        prior_allowed = allowed;
+        const DWORD material = allowed ? 3 : 1; // Desktop Acrylic or NONE.
+        const MARGINS margins = allowed ? MARGINS{-1,-1,-1,-1} : MARGINS{};
+        const HRESULT frame = hwnd ? DwmExtendFrameIntoClientArea(hwnd, &margins) : E_FAIL;
+        const HRESULT effect = hwnd ? DwmSetWindowAttribute(hwnd, 38, &material, sizeof(material)) : E_FAIL;
+        live_active = allowed && SUCCEEDED(frame) && SUCCEEDED(effect);
+        if (allowed && !live_active) {
+            // Reset both effects if DWM accepted only half of the setup.
+            const MARGINS solid{};
+            const DWORD none = 1;
+            DwmExtendFrameIntoClientArea(hwnd, &solid);
+            DwmSetWindowAttribute(hwnd, 38, &none, sizeof(none));
+        }
+        OutputDebugStringW(live_active ? L"MFO backdrop: DWM acrylic request accepted; WGL presentation not verified\n" : L"MFO backdrop: solid fallback\n");
+    }
+    return live_active;
+}
+
 namespace {
 constexpr int kWidth = 512, kHeight = 320;
 using Pixel = std::array<unsigned char, 4>;
-constexpr Pixel kTop{17, 22, 29, 255}, kBase{21, 28, 37, 255};
+constexpr Pixel kTop{250, 245, 248, 255}, kBase{248, 243, 246, 255};
 
 // The external texture and CPU fallback sample exactly the same material.
-// A low-amplitude sky-blue wash at the top is the only ambient channel.
+// A low-amplitude lilac wash at the top is the only ambient channel.
 Pixel sample(float x, float y, float breath = 1.0f) {
     const float dx = (x - 0.58f) * 1.9f;
     const float dy = (y + 0.07f) * 3.15f;
     const float bell = std::max(0.0f, 1.0f - dx*dx - dy*dy);
     const float glow = bell * bell * breath;
     Pixel p{0, 0, 0, 255};
-    constexpr float lift[]{3.0f, 5.0f, 8.0f};
+    constexpr float lift[]{-3.0f, -5.0f, 1.0f};
     for (unsigned c = 0; c < 3; ++c)
         p[c] = static_cast<unsigned char>(kTop[c] + (kBase[c]-kTop[c])*y + lift[c]*glow + 0.5f);
     return p;

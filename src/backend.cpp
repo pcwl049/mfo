@@ -22,6 +22,7 @@ void Backend::query_endpoint(int port) {
     requested_http_ = static_cast<uint16_t>(port);
     options_.discover = true;
     refresh_ = true;
+    manual_query_pending_ = !options_.smoke;
     ++generation_;
     query_after_ = {};
     face_query_pending_ = true;
@@ -120,6 +121,7 @@ void Backend::poll_query() {
                 avatar_state_dirty_ = true;
                 missed_queries_ = 0;
                 query = std::move(result);
+                manual_query_pending_ = false;
                 query_status = query.name;
                 query_after_ = now + 10s;
             }
@@ -135,6 +137,7 @@ void Backend::poll_query() {
                     target = options_.target;
                     if (udp_) udp_->set_target_port(target);
                 }
+                manual_query_pending_ = false;
                 query_status = e.what();
                 query_after_ = now + 2s;
             }
@@ -150,7 +153,11 @@ void Backend::poll_query() {
                 return port ? query_vrchat(port) : discover_vrchat();
             });
             querying = true;
-        } catch (const std::exception& e) { query_status = e.what(); query_after_ = now + 2s; }
+        } catch (const std::exception& e) {
+            manual_query_pending_ = false;
+            query_status = e.what();
+            query_after_ = now + 2s;
+        }
     }
 }
 

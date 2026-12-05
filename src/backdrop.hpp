@@ -2,6 +2,8 @@
 #include <imgui.h>
 
 namespace host {
+void configure_native_backdrop(bool);
+bool native_backdrop_active();
 
 // One per mokufu::run. The context owns this last texture until teardown;
 // the C++ destructor must not call GL after run() has destroyed its context.

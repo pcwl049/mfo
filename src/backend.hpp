@@ -18,6 +18,8 @@ public:
     void shutdown();
     void query_endpoint(int port);
     void retry_udp();
+    bool manual_query_pending() const noexcept { return manual_query_pending_; }
+    bool connected() const noexcept { return query.http_port != 0; }
     void set_user_paused(bool paused) { runtime.set_user_paused(paused); }
     bool user_paused() const noexcept { return runtime.user_paused(); }
 
@@ -42,7 +44,7 @@ private:
     unsigned missed_queries_{};
     uint64_t generation_{}, capability_revision_{}, pending_generation_{}, pending_revision_{};
     uint16_t requested_http_{};
-    bool closed_{}, refresh_{};
+    bool closed_{}, refresh_{}, manual_query_pending_{};
     void bind();
     struct FaceListener {
         uint16_t port{};

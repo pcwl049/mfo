@@ -237,6 +237,7 @@ void face_input_moves_on_first_query() {
     tracker.send(face_blob(123));
     until([&] { app.tick(); return previous.receive() == face_blob(123); }, "Initial destination received no face input");
 
+    check(app.querying && !app.manual_query_pending(), "Automatic query reported manual progress");
     http.respond("", current.local_port(), [&] { app.tick(); }, [] {}, true);
     until([&] { app.tick(); return app.target == current.local_port(); }, "First query did not move the destination");
     check(!current.receive(), "First query transferred an old face packet to the discovered target");
@@ -341,6 +342,7 @@ void delayed_query() {
     check(app.listen != 0, "Backend did not bind");
     current.set_target_port(app.listen);
     app.query_endpoint(http.port);
+    check(app.manual_query_pending() && !app.connected(), "Explicit query was not reported as pending");
     const auto tick = [&] {
         app.tick();
         check(app.target != obsolete.local_port() && app.avatar != "avtr_old", "Stale OSCQuery reply became active");
@@ -350,6 +352,7 @@ void delayed_query() {
         until([&] { tick(); return app.avatar == "avtr_live"; }, "Live avatar event was not consumed");
     });
     http.respond("avtr_live", current.local_port(), tick, [&] {
+        check(app.manual_query_pending(), "Stale reply cleared manual progress");
         current.send(encode("/avatar/avatarfullfacetracking", true));
         until([&] { tick(); return app.runtime.state().contains("osc:/avatar/avatarfullfacetracking"); },
               "Live avatar capability was not consumed");
@@ -365,6 +368,11 @@ void delayed_query() {
     check(app.runtime.state().at("osc:/input") == Value{true}, "Backend did not publish incoming state");
     check(*packet == encode("/output", true) && !obsolete.receive() && !initial.receive(), "Wrong OSC destination");
     check(app.query.parameters == std::vector<std::string>{"/avatar/parameters/Level"}, "Parameter tree missing");
+    check(app.connected() && !app.manual_query_pending(), "Successful query did not settle UI state");
+    app.query_endpoint(http.port);
+    http.reply("/?HOST_INFO", "not json", tick, [] {});
+    until([&] { tick(); return !app.querying && !app.manual_query_pending(); }, "Failed query did not settle UI state");
+    check(app.connected(), "A single failed HTTP check discarded a retained endpoint");
 }
 }
 

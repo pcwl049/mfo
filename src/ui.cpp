@@ -1,7 +1,9 @@
+#include <mokufu/glass.h>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include "ui.hpp"
+#include "backdrop.hpp"
 #include "update_ui.hpp"
 #include "backend.hpp"
 #include "module_store.hpp"
@@ -25,22 +27,22 @@ using S = std::string;
 using SV = std::string_view;
 
 constexpr auto immobile = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-constexpr ImU32 fg          = IM_COL32(230, 238, 246, 255);
-constexpr ImU32 mute        = IM_COL32(158, 174, 191, 255);
-constexpr ImU32 faint       = IM_COL32(124, 141, 160, 255);
-constexpr ImU32 accent      = IM_COL32(94, 198, 240, 255);
-constexpr ImU32 accent_soft = IM_COL32(142, 212, 245, 255);
-constexpr ImU32 border      = IM_COL32(47, 62, 80, 255);
-constexpr ImU32 border_hi   = IM_COL32(78, 104, 132, 255);
-constexpr ImU32 card        = IM_COL32(27, 36, 47, 244);
-constexpr ImU32 card_hover  = IM_COL32(33, 45, 59, 248);
-constexpr ImU32 panel       = IM_COL32(22, 29, 39, 246);
-constexpr ImU32 bar         = IM_COL32(22, 30, 40, 248);
-constexpr ImU32 soft        = IM_COL32(35, 48, 63, 255);
-constexpr ImU32 sel         = IM_COL32(39, 59, 78, 255);
-constexpr ImU32 rail        = IM_COL32(62, 76, 92, 255);
-constexpr ImU32 amber       = IM_COL32(232, 184, 118, 255);
-constexpr ImU32 red         = IM_COL32(232, 148, 146, 255);
+constexpr ImU32 fg          = IM_COL32(49, 43, 58, 255);
+constexpr ImU32 mute        = IM_COL32(94, 85, 104, 255);
+constexpr ImU32 faint       = IM_COL32(107, 95, 117, 255);
+constexpr ImU32 accent      = IM_COL32(116, 87, 154, 255);
+constexpr ImU32 accent_soft = IM_COL32(103, 78, 139, 255);
+constexpr ImU32 border      = IM_COL32(213, 199, 221, 255);
+constexpr ImU32 border_hi   = IM_COL32(170, 150, 186, 255);
+constexpr ImU32 card        = IM_COL32(251, 247, 249, 255);
+constexpr ImU32 card_hover  = IM_COL32(246, 238, 249, 255);
+constexpr ImU32 panel       = IM_COL32(247, 241, 248, 255);
+constexpr ImU32 bar         = IM_COL32(249, 243, 248, 255);
+constexpr ImU32 soft        = IM_COL32(239, 230, 243, 255);
+constexpr ImU32 sel         = IM_COL32(230, 215, 244, 255);
+constexpr ImU32 rail        = IM_COL32(174, 159, 184, 255);
+constexpr ImU32 amber       = IM_COL32(146, 93, 32, 255);
+constexpr ImU32 red         = IM_COL32(157, 53, 64, 255);
 constexpr ImU32 transparent = IM_COL32(0, 0, 0, 0);
 
 float dpi() { return std::clamp(G::GetStyle().FontScaleDpi, 1.f, 3.f); }
@@ -131,7 +133,12 @@ void text_stack(ImVec2 box_min, float box_h, float x_off, SV s1, float sz1, ImU3
 void rect(ImVec2 p, float w, float h, ImU32 fill = card, float r = 12, ImU32 edge = border) {
     if (w <= 0 || h <= 0) return;
     auto* d = G::GetWindowDrawList();
-    if (fill) d->AddRectFilled(p, at(p, w, h), color(fill), px(r));
+    if (fill) {
+        const bool material = fill == card || fill == panel || fill == bar || fill == soft
+                           || (edge != 0 && r >= 7.f && h >= 30.f);
+        const bool frosted = material && (native_backdrop_active() || mokufu::draw_backdrop(d, p, at(p, w, h), px(r), color(IM_COL32_WHITE)));
+        d->AddRectFilled(p, at(p, w, h), color(frosted ? with_alpha(fill, native_backdrop_active() ? (r == 0 ? .12f : .50f) : .64f) : fill), px(r));
+    }
     if (edge) d->AddRect(p, at(p, w, h), color(edge), px(r), 0, std::max(1.f, dpi()));
 }
 void line(ImVec2 p, ImVec2 q, ImU32 c = border, float weight = 1) {
@@ -301,7 +308,8 @@ struct TooltipState {
         auto* d = G::GetForegroundDrawList();
         const float r = px(8);
         mokufu::draw_shadow(d, pmin, pmax, r, 1.8f * t);
-        d->AddRectFilled(pmin, pmax, with_alpha(IM_COL32(28, 38, 50, 250), t), r);
+        const bool frost = mokufu::draw_backdrop(d, pmin, pmax, r, with_alpha(IM_COL32_WHITE, t));
+        d->AddRectFilled(pmin, pmax, with_alpha(card, t * (frost ? .75f : 1.f)), r);
         d->AddRect(pmin, pmax, with_alpha(border_hi, t * 0.9f), r, 0, std::max(1.f, dpi()));
         d->AddText(G::GetFont(), G::GetFontSize(), {snap(pmin.x + pad.x), snap(pmin.y + pad.y)},
                    with_alpha(fg, t), text.c_str(), text.c_str() + text.size(), max_text_w);
@@ -335,8 +343,8 @@ struct Frame {
         f.udp = b.socket_error;
         f.receiver_error = b.receiver_error;
         f.receiver = b.receiver_status();
-        f.querying = b.querying;
-        f.connected = b.query.http_port && b.query_status == b.query.name;
+        f.querying = b.manual_query_pending();
+        f.connected = b.connected();
         f.listen = b.listen;
         f.target = b.target;
         f.http = b.http_port();
@@ -379,10 +387,10 @@ struct Skin {
         set(ImGuiCol_Border, border);
         set(ImGuiCol_PopupBg, card);
         set(ImGuiCol_Separator, border);
-        set(ImGuiCol_FrameBg, soft);
+        set(ImGuiCol_FrameBg, mokufu::glass::available() ? with_alpha(soft, .68f) : soft);
         set(ImGuiCol_FrameBgHovered, sel);
         set(ImGuiCol_FrameBgActive, sel);
-        set(ImGuiCol_Button, soft);
+        set(ImGuiCol_Button, mokufu::glass::available() ? with_alpha(soft, .68f) : soft);
         set(ImGuiCol_ButtonHovered, sel);
         set(ImGuiCol_ButtonActive, rail);
         set(ImGuiCol_Header, soft);
@@ -390,7 +398,11 @@ struct Skin {
         set(ImGuiCol_TableHeaderBg, soft);
         set(ImGuiCol_TableBorderLight, border);
         set(ImGuiCol_NavCursor, accent);
-        set(ImGuiCol_ScrollbarBg, transparent);
+        // Neutral full-length track and proportional thumb; sliders keep the violet value fill.
+        set(ImGuiCol_ScrollbarBg, IM_COL32(212, 208, 221, 178));
+        set(ImGuiCol_ScrollbarGrab, IM_COL32(113, 107, 126, 235));
+        set(ImGuiCol_ScrollbarGrabHovered, IM_COL32(88, 82, 105, 255));
+        set(ImGuiCol_ScrollbarGrabActive, IM_COL32(66, 59, 86, 255));
         G::PushStyleVar(ImGuiStyleVar_WindowPadding, wh(0, 0));
         G::PushStyleVar(ImGuiStyleVar_ChildRounding, 0);
         G::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0);
@@ -644,7 +656,7 @@ struct HostUi::Impl {
         });
     }
     void query(Backend& b, std::mutex& m) {
-        if (command(m, [&] { if (!b.querying) b.query_endpoint(port); })) discover_time = G::GetTime();
+        if (command(m, [&] { b.query_endpoint(port); })) discover_time = G::GetTime();
     }
     void pause(Backend& b, std::mutex& m, const Frame& f) {
         command(m, [&] {
@@ -794,102 +806,28 @@ struct HostUi::Impl {
         if (go) query(b, m);
     }
 
-    void sidebar(Backend& b, std::mutex& m, const Frame& f, ImVec2 p, float w, float h) {
-        place(p);
-        G::PushStyleColor(ImGuiCol_ChildBg, panel);
-        G::BeginChild("sidebar", wh(w, h), 0, immobile);
-        G::PopStyleColor();
-
+    void navigation(const Frame& f, ImVec2 p, float w) {
+        constexpr float H = 52.f;
+        rect(p, w, H, bar, 0, 0);
+        line(at(p, 0, H - 1), at(p, w, H - 1));
         constexpr std::array pages = {Page::overview, Page::avatar, Page::debug};
-        constexpr const char* ids[] = {"overview", "avatar", "debug"};
         constexpr const char* names[] = {"概览", "我的头像", "连接与调试"};
-        constexpr Icon icons[] = {Icon::home, Icon::person, Icon::sliders};
-
-        auto* d = G::GetWindowDrawList();
-        const float rw = w - 24.f;
-        const float nav_alpha = unit(spring("nav/vis", 0, page != Page::module ? 1.f : 0.f, 320, 26));
-        if (nav_alpha > 0.01f) {
-            const int index = page == Page::avatar ? 1 : page == Page::debug ? 2 : 0;
-            const float yp = spring("nav/pill", 0, 16.f + 42.f * index, 270, 23);
-            const float yd = spring("nav/dot", 0, 35.f + 42.f * index, 190, 20);
-            rect(at(p, 12, yp), rw, 38, with_alpha(sel, nav_alpha), 8, 0);
-            dot(at(p, w - 28, yd), 3.4f, with_alpha(accent, nav_alpha));
-        }
-
-        for (int i = 0; i < 3; i++) {
-            G::PushID(ids[i]);
-            const ImVec2 q = at(p, 12, 16.f + 42.f * i);
-            if (hit("##page", q, rw, 38)) page = pages[i];
-            const float hv = unit(spring("##page", 0, hover() ? 1.f : 0.f, 340, 26));
-            if (hv > 0.01f && page != pages[i])
-                d->AddRectFilled(q, at(q, rw, 38), with_alpha(soft, hv * 0.85f), px(8));
-            icon(icons[i], at(q, 17.f + 2.5f * hv, 19.f), page == pages[i] ? accent_soft : blend(mute, fg, hv * 0.5f));
-            text_mid(q, 38.f, 36.f, names[i], 15, page == pages[i] ? fg : blend(fg, fg, 1.f), rw - 56.f);
-            if (i == 0 && page != Page::overview && updates.phase() == UpdatePhase::available)
-                dot(at(q, rw - 16.f, 19.f), 3.1f, accent);
+        constexpr Icon icons[] = {Icon::home, Icon::person, Icon::link};
+        const float tw = std::min(164.f, (w - 34.f) / 3.f);
+        for (int i = 0; i != 3; ++i) {
+            G::PushID(i);
+            const auto q = at(p, 12.f + i * (tw + 5.f), 5.f);
+            if (hit("##page", q, tw, 38)) page = pages[i];
+            const bool active = page == pages[i] || (i == 0 && page == Page::module);
+            if (active || hover()) rect(q, tw, 38, active ? sel : soft, 8, 0);
+            if (active) rect(at(q, 0, 43), tw, 3, accent, 2, 0);
+            icon(icons[i], at(q, 17, 19), active ? accent : mute);
+            text_mid(q, 38, 34, names[i], 15, fg, tw - 42.f);
+            if (i == 0 && updates.phase() == UpdatePhase::available) dot(at(q, tw - 9.f, 9), 3, accent);
             if (i == 2 && (!f.issues.empty() || !f.catalog.empty() || !f.udp.empty() || !f.receiver_error.empty()))
-                dot(at(q, rw - 16.f, 19.f), 3.1f, amber);
+                dot(at(q, tw - 9.f, 9), 3, amber);
             G::PopID();
         }
-
-        line(at(p, 14, 152), at(p, w - 14, 152));
-        place(at(p, 14, 168));
-        search("module-search", "搜索插件…", module_filter, w - 28.f, tips);
-        text_at(at(p, 16, 218), "已加载插件", 12, faint, w - 32.f);
-
-        place(at(p, 0, 240));
-        G::BeginChild("module-list", wh(w, std::max(1.f, h - 240.f)), 0, ImGuiWindowFlags_NoBackground);
-        auto start = pos();
-        auto* ld = G::GetWindowDrawList();
-        const float mw = width() - 24.f;
-        const float row_h = 44.f;
-        const float row_step = 48.f;
-
-        // Pass 1: find active module Y for smooth gliding selection pill
-        float active_y = -1.f;
-        float scan_y = 0.f;
-        for (const auto& mod : f.modules) {
-            S name = label(mod);
-            if (!has(name, module_filter) && !has(mod.name, module_filter) && !has(mod.id, module_filter)) continue;
-            if (page == Page::module && selected == mod.id) active_y = scan_y;
-            scan_y += row_step;
-        }
-        const float mod_pill_alpha = unit(spring("mod/vis", 0, active_y >= 0.f ? 1.f : 0.f, 320, 26));
-        if (mod_pill_alpha > 0.01f && active_y >= 0.f) {
-            const float mp = spring("mod/pill", 0, active_y, 270, 23);
-            const float md = spring("mod/dot", 0, active_y + row_h * 0.5f, 190, 20);
-            rect(at(start, 12, mp), mw, row_h, with_alpha(sel, mod_pill_alpha), 8, 0);
-            dot(at(start, 12 + 7.f, md), 2.8f, with_alpha(accent, mod_pill_alpha));
-        }
-
-        float y = 0.f;
-        for (const auto& mod : f.modules) {
-            S name = label(mod);
-            if (!has(name, module_filter) && !has(mod.name, module_filter) && !has(mod.id, module_filter)) continue;
-            G::PushID(mod.id.c_str());
-            const ImVec2 q = at(start, 12, y);
-            const bool active = page == Page::module && selected == mod.id;
-            const bool go = hit("##select", q, mw - 46.f, row_h);
-            const float hv = unit(spring("##select", 0, hover() ? 1.f : 0.f, 340, 26));
-            if (go) { page = Page::module; selected = mod.id; }
-            if (!active && hv > 0.01f)
-                ld->AddRectFilled(q, at(q, mw, row_h), with_alpha(soft, hv * 0.85f), px(8));
-            icon(Icon::plugin, at(q, 20.f + 2.f * hv, row_h * 0.5f), active ? accent_soft : blend(mute, fg, hv * 0.5f), 0, 0.92f);
-            text_mid(q, row_h, 36.f, name, 14, fg, mw - 84.f);
-            tips.offer(name + "\n" + mod.id);
-            // Toggle height=26 centered in 44px row -> y = (44 - 26) / 2 = 9.0
-            if (toggle("##enabled", mod.enabled, at(q, mw - 42.f, 9.f))) enable(b, m, f, mod);
-            tips.offer(mod.enabled ? "停用插件" : "启用插件");
-            G::PopID();
-            y += row_step;
-        }
-        if (y == 0.f) {
-            text_at(at(start, 16, 6), module_filter.empty() ? "暂无插件" : "没有匹配的插件", 13, mute, w - 32.f);
-            y = 32.f;
-        }
-        finish(start, y);
-        G::EndChild();
-        G::EndChild();
     }
 
     struct Block {
@@ -932,7 +870,89 @@ struct HostUi::Impl {
         tips.offer(sub);
     }
 
-    void overview(Backend& b, std::mutex& m, const Frame& f, const Options& o) {
+    void identity_rail(const Frame& f) {
+        const float w = width();
+        title("当前头像");
+        gap(12);
+        const auto p = pos();
+        const float hh = std::clamp(w * 0.83f, 86.f, 216.f);
+        if (hit("##identity", p, w, hh)) page = Page::avatar;
+        rect(p, w, hh, hover() ? sel : soft, 12);
+        icon(Icon::person, at(p, w * .5f, hh * .44f), accent, 0, 2.45f);
+        text_center(at(p, 0, hh * .62f), w, 27, "未提供头像预览", 13, mute);
+        finish(p, hh);
+        gap(12);
+        paragraph(f.avatar.empty() ? "尚未识别头像" : f.avatar, fg, 19);
+        paragraph(f.face(), mute, 13);
+        gap(12);
+        const auto q = pos();
+        auto [label, color] = status(f);
+        status_card("##connection-card", q, w, Page::debug, Icon::link, "VRChat 连接", label,
+                    f.connected && !f.suspended ? IM_COL32(55, 127, 83, 255) : color);
+        finish(q, 90.f);
+    }
+
+    void overview(Backend& b, std::mutex& m, const Frame& f, const Options& o, bool stacked) {
+
+        {
+            Block a(entered, 2);
+            float w = width();
+            auto p = pos();
+            bool narrow = w < 570.f;
+            text_mid(p, 34.f, 34.f, "快捷插件", 25, fg, narrow ? w - 34.f : w - 392.f);
+            icon(Icon::plugin, at(p, 13, 17), accent, 0, 1.20f);
+            float x = narrow ? 0.f : w - 350.f;
+            const bool wrap = w < 350.f;
+            float y = narrow ? 40.f : 0.f;
+            if (action("##import", "导入插件", at(p, x, y), 102.f, Icon::plus)) import_plugin(b, m, o);
+            tips.offer("校验并导入外部 .json 插件清单");
+            if (action("##rescan", "重新扫描", at(p, x + 110.f, y), 106.f, Icon::refresh, reload_time)) reload(b, m);
+            if (action("##folder", "打开插件目录", at(p, wrap ? x : x + 224.f, wrap ? y + 40.f : y), 126.f, Icon::folder)) open_folder(o);
+            tips.offer(pathstr(o.modules));
+            finish(p, y + (wrap ? 76.f : 36.f));
+            gap(10);
+
+            search("module-search", "搜索已加载插件", module_filter, std::min(w, 320.f), tips);
+            gap(12);
+            bool any = false;
+            for (const auto& mod : f.modules) if (has(label(mod), module_filter) || has(mod.name, module_filter) || has(mod.id, module_filter)) any = true;
+            if (!any) {
+                auto q = pos();
+                constexpr float EH = 96.f;
+                rect(q, w, EH);
+                icon(Icon::folder, at(q, 30, EH * 0.5f), mute, 0, 1.15f);
+                text_stack(q, EH, 56.f, module_filter.empty() ? "还没有插件" : "没有匹配的插件", 17, fg, module_filter.empty() ? "导入清单，或放入插件目录后重新扫描。" : "试试插件名称或 ID。", 14, mute, 6.f, w - 76.f);
+                finish(q, EH);
+            }
+            for (const auto& mod : f.modules) {
+                if (!has(label(mod), module_filter) && !has(mod.name, module_filter) && !has(mod.id, module_filter)) continue;
+                G::PushID(mod.id.c_str());
+                auto q = pos();
+                constexpr float H = 88.f;
+                const bool go = hit("##select", q, w - 62.f, H);
+                const bool act = G::IsItemActive();
+                const float hv = unit(spring("##select", 0, hover() ? 1.f : 0.f, 340, 26));
+                const float pr = unit(spring("##select", 1, act ? 1.f : 0.f, 500, 28));
+                if (go) { selected = mod.id; page = Page::module; }
+                const ImVec2 cq = at(q, 0, pr * 1.0f);
+                if (hv > 0.02f) mokufu::draw_shadow(G::GetWindowDrawList(), cq, at(cq, w, H), px(12), hv * 1.0f);
+                rect(cq, w, H, blend(card, card_hover, hv), 12, blend(border, border_hi, hv * 0.75f));
+                S name = label(mod);
+                S desc = mod.description.empty() ? mod.id : mod.description;
+                rect(at(cq, 14, 16), 56, 56, soft, 11, 0);
+                icon(Icon::plugin, at(cq, 42, H * .5f), accent, 0, 1.2f);
+                line(at(cq, 83, 18), at(cq, 83, H - 18));
+                text_stack(cq, H, 98, name, 18, fg, desc, 14, mute, 5.f, w - 166.f);
+                tips.offer(desc + "\n" + applicability(f, mod));
+                if (toggle("##enabled", mod.enabled, at(cq, w - 54.f, (H - 26.f) / 2.f))) enable(b, m, f, mod);
+                tips.offer(modstate(f, mod));
+                finish(q, H);
+                gap(8);
+                G::PopID();
+            }
+        }
+        if (stacked) { gap(24); identity_rail(f); }
+        gap(24);
         {
             Block a(entered, 0);
             const auto phase = updates.phase();
@@ -945,7 +965,7 @@ struct HostUi::Impl {
             if (phase == UpdatePhase::verified || phase == UpdatePhase::launched) label = "正在启动安装";
             const auto p = pos();
             const float w = width(), bw = std::min(154.f, w);
-            title("概览");
+            title("应用更新");
             const float y = w < 250.f ? 40.f : 0.f;
             G::BeginDisabled(busy);
             if (action("##app-update", label, at(p, y ? 0.f : w - bw, y), bw, Icon::refresh, -10, busy)) {
@@ -963,78 +983,6 @@ struct HostUi::Impl {
                 paragraph("校验通过后将关闭 MFO，打开安装程序。", mute, 13);
             if (phase == UpdatePhase::failed)
                 paragraph(updates.error(), red, 13);
-        }
-        gap(22);
-        {
-            Block a(entered, 1);
-            auto p = pos();
-            float w = width();
-            bool narrow = w < 420.f;
-            float cw = narrow ? w : (w - 18.f) * 0.5f;
-            auto [st, stc] = status(f);
-            status_card("##connection-card", p, cw, Page::debug, Icon::link, "VRChat 连接", st, stc);
-            S identity = f.avatar.empty() ? "尚未识别" : f.avatar;
-            status_card("##avatar-card", at(p, narrow ? 0.f : cw + 18.f, narrow ? 102.f : 0.f), cw,
-                        Page::avatar, Icon::person, "当前头像", identity + " · " + f.face());
-            finish(p, narrow ? 192.f : 90.f);
-        }
-        gap(26);
-        {
-            Block a(entered, 2);
-            float w = width();
-            auto p = pos();
-            bool narrow = w < 520.f;
-            text_mid(p, 34.f, 0.f, "快捷插件", 20, fg, narrow ? w : w - 360.f);
-            float x = narrow ? 0.f : w - 350.f;
-            float y = narrow ? 40.f : 0.f;
-            if (action("##import", "导入插件", at(p, x, y), 102.f, Icon::plus)) import_plugin(b, m, o);
-            tips.offer("校验并导入外部 .json 插件清单");
-            if (action("##rescan", "重新扫描", at(p, x + 110.f, y), 106.f, Icon::refresh, reload_time)) reload(b, m);
-            if (action("##folder", "打开插件目录", at(p, x + 224.f, y), 126.f, Icon::folder)) open_folder(o);
-            tips.offer(pathstr(o.modules));
-            finish(p, y + 36.f);
-            gap(10);
-
-            if (f.modules.empty()) {
-                auto q = pos();
-                constexpr float EH = 96.f;
-                rect(q, w, EH);
-                icon(Icon::folder, at(q, 30, EH * 0.5f), mute, 0, 1.15f);
-                text_stack(q, EH, 56.f, "还没有插件", 17, fg, "将插件清单放入目录，然后点击右上角重新扫描。", 14, mute, 6.f, w - 76.f);
-                finish(q, EH);
-            }
-            for (const auto& mod : f.modules) {
-                G::PushID(mod.id.c_str());
-                auto q = pos();
-                constexpr float H = 68.f;
-                const bool go = hit("##select", q, w - 62.f, H);
-                const bool act = G::IsItemActive();
-                const float hv = unit(spring("##select", 0, hover() ? 1.f : 0.f, 340, 26));
-                const float pr = unit(spring("##select", 1, act ? 1.f : 0.f, 500, 28));
-                if (go) { selected = mod.id; page = Page::module; }
-                const ImVec2 cq = at(q, 0, pr * 1.0f);
-                if (hv > 0.02f) mokufu::draw_shadow(G::GetWindowDrawList(), cq, at(cq, w, H), px(12), hv * 1.0f);
-                rect(cq, w, H, blend(card, card_hover, hv), 12, blend(border, border_hi, hv * 0.75f));
-                icon(Icon::plugin, at(cq, 24.f + 2.5f * hv, H * 0.5f), blend(mute, accent_soft, hv * 0.6f), 0, 1.05f);
-                S name = label(mod);
-                S desc = mod.description.empty() ? mod.id : mod.description;
-                const float name_w = std::min(w * 0.36f, textw(name, 16) + 8.f);
-                const float div_x = 54.f + name_w;
-                if (w >= 520.f) {
-                    text_mid(cq, H, 46.f, name, 16, fg, name_w);
-                    line(at(cq, div_x, 20), at(cq, div_x, H - 20));
-                    text_stack(cq, H, div_x + 16.f, desc, 14, fg, applicability(f, mod), 12, mute, 4.f, w - div_x - 84.f);
-                } else {
-                    text_stack(cq, H, 46.f, name, 16, fg, applicability(f, mod) + " · " + desc, 13, mute, 4.f, w - 112.f);
-                }
-                tips.offer(desc + "\n" + applicability(f, mod));
-                // Toggle height=26 centered in 68px card -> y = (68 - 26) / 2 = 21.0
-                if (toggle("##enabled", mod.enabled, at(cq, w - 54.f, 21.f))) enable(b, m, f, mod);
-                tips.offer(modstate(f, mod));
-                finish(q, H);
-                gap(8);
-                G::PopID();
-            }
         }
     }
 
@@ -1108,7 +1056,11 @@ struct HostUi::Impl {
         const float pop = mokufu::reduced_motion() ? float(hot) : mokufu::ease::out_back(lift);
         const ImVec2 bp = at(p, bx, 2.f - 3.5f * pop);
         if (pop > 0.01f) {
-            rect(bp, bw, 22.f, blend(card, soft, unit(pop)), 6.f, with_alpha(border_hi, unit(pop) * 0.8f));
+            const auto end = at(bp, bw, 22.f);
+            const auto shade = blend(card, soft, unit(pop));
+            const bool frost = mokufu::draw_backdrop(d, bp, end, px(6), color(IM_COL32_WHITE));
+            d->AddRectFilled(bp, end, color(frost ? with_alpha(shade, .77f) : shade), px(6));
+            d->AddRect(bp, end, color(with_alpha(border_hi, unit(pop) * .8f)), px(6), 0, std::max(1.f, dpi()));
             const ImVec2 tri_c = at(p, std::clamp(xp, bx + 7.f, bx + bw - 7.f), 24.f - 3.5f * pop);
             d->AddTriangleFilled({tri_c.x - px(4), tri_c.y - px(0.5f)},
                                  {tri_c.x + px(4), tri_c.y - px(0.5f)},
@@ -1142,9 +1094,12 @@ struct HostUi::Impl {
 
         const float ht = std::clamp(206.f + 32.f * route_count + 20.f * mod.avatar_ids.size(), 215.f, 400.f);
         G::PushStyleVar(ImGuiStyleVar_WindowPadding, wh(18, 14));
-        G::PushStyleColor(ImGuiCol_ChildBg, panel);
-        G::BeginChild("mapping", wh(w, std::max(1.f, ht * t)), ImGuiChildFlags_AlwaysUseWindowPadding);
-        G::PopStyleColor();
+        const float drawer_h = std::max(1.f, ht * t);
+        const ImVec2 top = pos(), end = at(top, w, drawer_h);
+        auto* d = G::GetWindowDrawList();
+        const bool frost = mokufu::draw_backdrop(d, top, end, px(8), color(IM_COL32_WHITE));
+        d->AddRectFilled(top, end, color(frost ? with_alpha(panel, .78f) : panel), px(8));
+        G::BeginChild("mapping", wh(w, drawer_h), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoBackground);
         G::PopStyleVar();
         G::PushStyleVar(ImGuiStyleVar_Alpha, G::GetStyle().Alpha * t);
         paragraph("插件 ID：" + mod.id + "    版本：" + (mod.version.empty() ? "未声明" : mod.version), fg, 14);
@@ -1500,7 +1455,8 @@ struct HostUi::Impl {
         auto* d = G::GetForegroundDrawList();
         const ImVec2 qmax = at(q, tw, TH);
         mokufu::draw_shadow(d, q, qmax, px(9), 1.8f * t);
-        d->AddRectFilled(q, qmax, with_alpha(IM_COL32(28, 39, 52, 250), t), px(9));
+        const bool frost = mokufu::draw_backdrop(d, q, qmax, px(9), with_alpha(IM_COL32_WHITE, t));
+        d->AddRectFilled(q, qmax, with_alpha(card, t * (frost ? .75f : 1.f)), px(9));
         d->AddRect(q, qmax, with_alpha(border_hi, t * 0.9f), px(9), 0, std::max(1.f, dpi()));
         {
             Font ft(14);
@@ -1531,16 +1487,16 @@ struct HostUi::Impl {
         place(origin);
         G::BeginChild("##osc-surface", actual, 0, immobile | ImGuiWindowFlags_NoBackground);
         top(b, m, f, origin, w);
-        const float sw = std::min(240.f, std::max(100.f, w * 0.37f));
-        const float ch = std::max(1.f, h - 46.f);
-        const ImVec2 body = at(origin, 0, 46);
-        sidebar(b, m, f, body, sw, ch);
-        const ImVec2 work = at(body, sw, 0);
-        place(work);
-        const float ww = w - sw;
-        const float edge = std::clamp((ww - 190.f) * 0.5f, 8.f, 40.f);
-        const float inset = std::max(edge, (ww - 820.f) * 0.5f);
-        G::PushStyleVar(ImGuiStyleVar_WindowPadding, wh(inset, 32));
+        navigation(f, at(origin, 0, 46), w);
+        const float ch = std::max(1.f, h - 98.f);
+        const ImVec2 body = at(origin, 0, 98);
+        const bool split = page == Page::overview && w >= 760.f;
+        const float rw = split ? std::clamp(w * .26f, 232.f, 360.f) : 0.f;
+        const float ww = w - rw;
+        const float inset = std::clamp(ww * .035f, 12.f, 34.f);
+        rect(body, ww, ch, card, 0, 0);
+        place(body);
+        G::PushStyleVar(ImGuiStyleVar_WindowPadding, wh(inset, 24));
         G::BeginChild("workspace", wh(std::max(1.f, ww), ch), ImGuiChildFlags_AlwaysUseWindowPadding);
         G::PopStyleVar();
 
@@ -1558,7 +1514,7 @@ struct HostUi::Impl {
             gap(6);
         }
         if (page == Page::overview) {
-            overview(b, m, f, o);
+            overview(b, m, f, o, !split);
         } else if (page == Page::module) {
             auto it = std::ranges::find(f.modules, selected, &Module::id);
             if (it != f.modules.end()) detail(b, m, f, o, *it);
@@ -1577,7 +1533,17 @@ struct HostUi::Impl {
         if (page != Page::debug) { prior.clear(); changed.clear(); }
         first = false;
         G::EndChild();
-        line(work, at(work, 0, ch));
+        if (split) {
+            const auto q = at(body, ww, 0);
+            rect(q, rw, ch, panel, 0, 0);
+            line(q, at(q, 0, ch));
+            place(q);
+            G::PushStyleVar(ImGuiStyleVar_WindowPadding, wh(19, 24));
+            G::BeginChild("identity-rail", wh(rw, ch), ImGuiChildFlags_AlwaysUseWindowPadding);
+            G::PopStyleVar();
+            identity_rail(f);
+            G::EndChild();
+        }
         G::EndChild();
 
         root->DC.CursorMaxPos = savedMax;
