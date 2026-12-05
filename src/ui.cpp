@@ -27,23 +27,32 @@ using S = std::string;
 using SV = std::string_view;
 
 constexpr auto immobile = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-constexpr ImU32 fg          = IM_COL32(49, 43, 58, 255);
-constexpr ImU32 mute        = IM_COL32(94, 85, 104, 255);
-constexpr ImU32 faint       = IM_COL32(107, 95, 117, 255);
-constexpr ImU32 accent      = IM_COL32(116, 87, 154, 255);
-constexpr ImU32 accent_soft = IM_COL32(103, 78, 139, 255);
-constexpr ImU32 border      = IM_COL32(213, 199, 221, 255);
-constexpr ImU32 border_hi   = IM_COL32(170, 150, 186, 255);
-constexpr ImU32 card        = IM_COL32(251, 247, 249, 255);
-constexpr ImU32 card_hover  = IM_COL32(246, 238, 249, 255);
-constexpr ImU32 panel       = IM_COL32(247, 241, 248, 255);
-constexpr ImU32 bar         = IM_COL32(249, 243, 248, 255);
-constexpr ImU32 soft        = IM_COL32(239, 230, 243, 255);
-constexpr ImU32 sel         = IM_COL32(230, 215, 244, 255);
-constexpr ImU32 rail        = IM_COL32(174, 159, 184, 255);
-constexpr ImU32 amber       = IM_COL32(146, 93, 32, 255);
-constexpr ImU32 red         = IM_COL32(157, 53, 64, 255);
+constexpr ImU32 fg          = IM_COL32(24, 47, 48, 255);
+constexpr ImU32 mute        = IM_COL32(54, 77, 77, 255);
+constexpr ImU32 faint       = IM_COL32(68, 89, 89, 255);
+constexpr ImU32 accent      = IM_COL32(24, 100, 99, 255);
+constexpr ImU32 accent_soft = IM_COL32(30, 87, 85, 255);
+constexpr ImU32 border      = IM_COL32(166, 186, 184, 255);
+constexpr ImU32 border_hi   = IM_COL32(94, 133, 130, 255);
+constexpr ImU32 card        = IM_COL32(239, 244, 242, 255);
+constexpr ImU32 card_hover  = IM_COL32(227, 238, 235, 255);
+constexpr ImU32 panel       = IM_COL32(225, 234, 231, 255);
+constexpr ImU32 bar         = IM_COL32(251, 252, 250, 255);
+constexpr ImU32 soft        = IM_COL32(222, 232, 229, 255);
+constexpr ImU32 sel         = IM_COL32(200, 223, 217, 255);
+constexpr ImU32 rail        = IM_COL32(110, 132, 131, 255);
+constexpr ImU32 amber       = IM_COL32(144, 92, 31, 255);
+constexpr ImU32 red         = IM_COL32(158, 59, 54, 255);
 constexpr ImU32 transparent = IM_COL32(0, 0, 0, 0);
+
+constexpr ImU32 glass_text = IM_COL32(239,248,255,255);
+constexpr ImU32 glass_secondary = IM_COL32(193, 220, 223, 255);
+constexpr ImU32 glass_accent = IM_COL32(153, 232, 243, 255);
+constexpr ImU32 glass_error = IM_COL32(255, 182, 173, 255);
+// Text-bearing surfaces have a near-solid neutral topcoat on both compositor paths.
+ImU32 material_ink(ImU32, ImU32 fallback = fg) { return fallback; }
+constexpr ImU32 shell_rule = IM_COL32(74, 109, 111, 255);
+constexpr ImU32 shell_hover = IM_COL32(47, 83, 86, 255);
 
 float dpi() { return std::clamp(G::GetStyle().FontScaleDpi, 1.f, 3.f); }
 float px(float logical) { return std::round(logical * dpi()); }
@@ -137,7 +146,7 @@ void rect(ImVec2 p, float w, float h, ImU32 fill = card, float r = 12, ImU32 edg
         const bool material = fill == card || fill == panel || fill == bar || fill == soft
                            || (edge != 0 && r >= 7.f && h >= 30.f);
         const bool frosted = material && (native_backdrop_active() || mokufu::draw_backdrop(d, p, at(p, w, h), px(r), color(IM_COL32_WHITE)));
-        d->AddRectFilled(p, at(p, w, h), color(frosted ? with_alpha(fill, native_backdrop_active() ? (r == 0 ? .12f : .50f) : .64f) : fill), px(r));
+        d->AddRectFilled(p, at(p, w, h), color(frosted ? with_alpha(fill, .96f) : fill), px(r));
     }
     if (edge) d->AddRect(p, at(p, w, h), color(edge), px(r), 0, std::max(1.f, dpi()));
 }
@@ -160,7 +169,9 @@ void paragraph(SV s, ImU32 c = mute, float size = 14) {
 }
 void title(SV s) {
     Font ft(26);
+    G::PushStyleColor(ImGuiCol_Text, glass_text);
     G::TextUnformatted(s.data(), s.data() + s.size());
+    G::PopStyleColor();
 }
 bool hover() { return G::IsItemHovered() || G::IsItemFocused(); }
 bool hit(const char* id, ImVec2 p, float w, float h) {
@@ -237,7 +248,7 @@ struct TooltipState {
 
     void offer(const S& s) {
         if (s.empty()) return;
-        if (!G::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) return;
+        if (!G::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !(G::GetIO().NavVisible && G::IsItemFocused())) return;
         const ImGuiID id = G::GetItemID();
         const ImVec2 rmin = G::GetItemRectMin();
         const ImVec2 rmax = G::GetItemRectMax();
@@ -387,22 +398,28 @@ struct Skin {
         set(ImGuiCol_Border, border);
         set(ImGuiCol_PopupBg, card);
         set(ImGuiCol_Separator, border);
-        set(ImGuiCol_FrameBg, mokufu::glass::available() ? with_alpha(soft, .68f) : soft);
+        set(ImGuiCol_FrameBg, soft);
         set(ImGuiCol_FrameBgHovered, sel);
         set(ImGuiCol_FrameBgActive, sel);
-        set(ImGuiCol_Button, mokufu::glass::available() ? with_alpha(soft, .68f) : soft);
+        set(ImGuiCol_Button, soft);
         set(ImGuiCol_ButtonHovered, sel);
         set(ImGuiCol_ButtonActive, rail);
         set(ImGuiCol_Header, soft);
-        set(ImGuiCol_HeaderHovered, sel);
-        set(ImGuiCol_TableHeaderBg, soft);
+        set(ImGuiCol_HeaderHovered, card_hover);
+        set(ImGuiCol_HeaderActive, sel);
+        set(ImGuiCol_CheckMark, accent);
+        set(ImGuiCol_SliderGrab, accent);
+        set(ImGuiCol_SliderGrabActive, accent_soft);
+        set(ImGuiCol_TextSelectedBg, sel);
+        set(ImGuiCol_TableRowBgAlt, IM_COL32(90, 128, 123, 16));
+        set(ImGuiCol_TableHeaderBg, transparent);
         set(ImGuiCol_TableBorderLight, border);
-        set(ImGuiCol_NavCursor, accent);
+        set(ImGuiCol_NavCursor, IM_COL32(53, 154, 149, 255));
         // Neutral full-length track and proportional thumb; sliders keep the violet value fill.
-        set(ImGuiCol_ScrollbarBg, IM_COL32(212, 208, 221, 178));
-        set(ImGuiCol_ScrollbarGrab, IM_COL32(113, 107, 126, 235));
-        set(ImGuiCol_ScrollbarGrabHovered, IM_COL32(88, 82, 105, 255));
-        set(ImGuiCol_ScrollbarGrabActive, IM_COL32(66, 59, 86, 255));
+        set(ImGuiCol_ScrollbarBg, IM_COL32(65, 95, 96, 80));
+        set(ImGuiCol_ScrollbarGrab, IM_COL32(115, 147, 145, 235));
+        set(ImGuiCol_ScrollbarGrabHovered, IM_COL32(139, 172, 167, 255));
+        set(ImGuiCol_ScrollbarGrabActive, IM_COL32(165, 196, 187, 255));
         G::PushStyleVar(ImGuiStyleVar_WindowPadding, wh(0, 0));
         G::PushStyleVar(ImGuiStyleVar_ChildRounding, 0);
         G::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0);
@@ -484,66 +501,46 @@ float rotation(double start, bool spinning = false) {
                               : -24.f + 384.f * mokufu::ease::out_cubic(unit((t - 0.065f) / 0.315f)));
 }
 
-// Volume-preserving press squash button with centered icon + text.
-bool action(const char* id, const S& name, ImVec2 p, float w, Icon ico, double time = -10, bool spinning = false) {
-    bool click = hit(id, p, w, 34);
-    bool active = G::IsItemActive();
-    float press = unit(spring(id, 1, active ? 1.f : 0.f, 480, 28));
-    float h = unit(spring(id, 2, hover() ? 1.f : 0.f, 320, 26));
-    const float dx = -0.8f * press; // slight horizontal expand on press (volume preservation)
-    const float dy = 1.0f * press;  // slight vertical squash on press
-    const ImVec2 q = at(p, dx, dy);
-    const float qw = w - 2.f * dx, qh = 34.f - 2.f * dy;
-    rect(q, qw, qh, blend(soft, sel, h * 0.65f), 8, blend(border, border_hi, h));
-    const float tw = textw(name, 14);
-    const float content_w = 18.f + (name.empty() ? 0.f : 6.f + tw);
-    const float start_x = std::max(10.f, (qw - content_w) * 0.5f);
-    icon(ico, at(q, start_x + 7.f + 1.5f * h, qh * 0.5f), blend(mute, fg, 0.7f + 0.3f * h),
-         rotation(time, spinning), 0.95f);
-    if (!name.empty()) text_mid(q, qh, start_x + 22.f, name, 14, fg, qw - start_x - 26.f);
-    return click;
+struct GlassControls {
+    GlassControls() {
+        G::PushStyleColor(ImGuiCol_Text, glass_text);
+        G::PushStyleColor(ImGuiCol_Button, transparent);
+        G::PushStyleColor(ImGuiCol_ButtonHovered, shell_hover);
+        G::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(49,91,93,255));
+        G::PushStyleColor(ImGuiCol_Header, IM_COL32(29,63,68,255));
+        G::PushStyleColor(ImGuiCol_HeaderHovered, shell_hover);
+        G::PushStyleColor(ImGuiCol_HeaderActive, IM_COL32(49,91,93,255));
+        G::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(32,69,74,255));
+        G::PushStyleColor(ImGuiCol_FrameBgHovered, shell_hover);
+        G::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32(49,91,93,255));
+        G::PushStyleColor(ImGuiCol_CheckMark, glass_accent);
+        G::PushStyleColor(ImGuiCol_TableHeaderBg, transparent);
+        G::PushStyleColor(ImGuiCol_TableBorderLight, shell_rule);
+        G::PushStyleColor(ImGuiCol_TableBorderStrong, shell_rule);
+        G::PushStyleColor(ImGuiCol_Border, shell_rule);
+    }
+    ~GlassControls() { G::PopStyleColor(15); }
+};
+
+bool action(const char* id, const S& name, ImVec2 p, float w, Icon ico, double time = -10, bool spinning = false, bool primary = false) {
+    const bool clicked = hit(id, p, w, 34);
+    const bool hot = hover(), down = G::IsItemActive();
+    const ImU32 fill = primary ? (down ? accent_soft : accent) : down ? IM_COL32(49,91,93,255) : hot ? shell_hover : transparent;
+    rect(p, w, 34, fill, 7, primary ? accent_soft : hot ? shell_rule : 0);
+    const float start = std::max(6.f, (w - (name.empty() ? 14.f : 22.f + textw(name, 14))) * .5f);
+    const ImU32 ink = primary ? glass_text : glass_secondary;
+    icon(ico, at(p, start + 7.f, 17), ink, rotation(time, spinning), .92f);
+    if (!name.empty()) text_mid(p, 34, start + 22.f, name, 14, ink, w - start - 24.f);
+    return clicked;
 }
 
-// Disney-tuned toggle switch: exact even 20px track centered at y=13, underdamped spring,
-// volume-preserving squash & stretch, soft cyan glow bloom, and ON confirmation ripple.
 bool toggle(const char* id, bool on, ImVec2 p) {
-    bool clicked = hit(id, p, 38, 26);
-    bool hot = hover();
-    auto* st = G::GetStateStorage();
-    auto widget = G::GetID(id);
-    const auto prevKey = ImHashStr("/previous", 0, widget);
-    const auto prevOn = ImHashStr("/on", 0, widget);
-    const auto ringKey = ImHashStr("/ring", 0, widget);
-    float v = spring(id, 0, on ? 1.f : 0.f, 340, 22);
-    float old = st->GetFloat(prevKey, v);
-    st->SetFloat(prevKey, v);
-    if (st->GetInt(prevOn, on) != int(on)) {
-        if (on) st->SetFloat(ringKey, float(G::GetTime()));
-        st->SetInt(prevOn, on);
-    }
-    float h = unit(spring(id, 2, hot ? 1.f : 0.f, 320, 24));
-    float pr = unit(spring(id, 3, G::IsItemActive() ? 1.f : 0.f, 500, 28));
+    const bool clicked = hit(id, p, 38, 26);
+    const float t = mokufu::reduced_motion() ? float(on) : unit(spring(id, 0, on ? 1.f : 0.f, 420, 38));
     auto* d = G::GetWindowDrawList();
-    const float v_clamped = std::clamp(v, 0.f, 1.f);
-    if (v_clamped > 0.02f) {
-        d->AddRectFilled(at(p, -1, 2), at(p, 39, 24), with_alpha(accent, 0.14f * v_clamped), px(11));
-    }
-    // Track: exact y=3..23 (height 20px, center y=13.0)
-    d->AddRectFilled(at(p, 0, 3 + 0.6f * pr), at(p, 38, 23 - 0.6f * pr), blend(rail, accent, v_clamped), px(10));
-    if (h > 0.01f) {
-        d->AddRect(at(p, -0.5f, 2.5f), at(p, 38.5f, 23.5f), blend(transparent, accent_soft, 0.55f * h),
-                   px(10.5f), 0, std::max(1.f, dpi()));
-    }
-    const ImVec2 c = at(p, 10.f + 18.f * std::clamp(v, -0.09f, 1.09f), 13.f);
-    const float speed = std::abs(v - old) / std::max(0.001f, G::GetIO().DeltaTime);
-    const float stretch = mokufu::reduced_motion() ? 1.f : 1.f + std::min(0.32f, speed * 0.032f) + 0.08f * pr;
-    const float r = (7.0f + 0.45f * h) * dpi();
-    d->AddEllipseFilled(c, {r * stretch, r / stretch}, color(fg), 0.f, 24);
-    const float rt = step(st->GetFloat(ringKey, -10.f), 0.26f);
-    if (rt < 1.f && !mokufu::reduced_motion()) {
-        const float re = mokufu::ease::out_cubic(rt);
-        d->AddCircle(c, (8.f + 7.f * re) * dpi(), with_alpha(accent_soft, (1.f - re) * 0.55f), 24, std::max(1.f, dpi()));
-    }
+    d->AddRectFilled(at(p, 0, 3), at(p, 38, 23), color(blend(rail, accent, t)), px(10));
+    d->AddRect(at(p, 0, 3), at(p, 38, 23), color(hover() ? glass_accent : border_hi), px(10), 0, std::max(1.f,dpi()));
+    dot(at(p, 10.f + 18.f * t, 13), 6.7f, IM_COL32_WHITE);
     return clicked;
 }
 
@@ -568,16 +565,18 @@ void search(const char* id, const char* hint, S& s, float w, TooltipState& tips)
     G::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(px(1), std::floor(vpad)));
     for (auto c : {ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive})
         G::PushStyleColor(c, transparent);
+    G::PushStyleColor(ImGuiCol_Text, material_ink(bar));
+    G::PushStyleColor(ImGuiCol_TextDisabled, material_ink(bar, faint));
     G::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
     G::InputTextWithHint("##input", hint, s.data(), s.capacity() + 1,
                          ImGuiInputTextFlags_CallbackResize, resize_input, &s);
     const bool focus = G::IsItemActive();
     const bool hovered = G::IsItemHovered();
-    G::PopStyleColor(3);
+    G::PopStyleColor(5);
     G::PopStyleVar(2);
 
     const float h = unit(spring("##input", 1, focus ? 1.f : hovered ? 0.35f : 0.f, 340, 26));
-    const ImU32 mag_col = blend(mute, accent_soft, focus ? 1.f : h * 0.6f);
+    const ImU32 mag_col = material_ink(bar, blend(mute, accent_soft, focus ? 1.f : h * 0.6f));
     d->AddCircle(at(p, 14, 16), 4.8f * dpi(), color(mag_col), 20, 1.45f * dpi());
     line(at(p, 17.5f, 19.5f), at(p, 21.5f, 23.5f), mag_col, 1.45f);
     if (h > 0.01f) {
@@ -760,9 +759,8 @@ struct HostUi::Impl {
 
     void top(Backend& b, std::mutex& m, const Frame& f, ImVec2 p, float w) {
         constexpr float H = 46.f;
-        rect(p, w, H, bar, 0, 0);
-        line(at(p, 0, H - 1), at(p, w, H - 1));
-        icon(Icon::link, at(p, 24, H * 0.5f), accent, 0, 1.08f);
+        line(at(p, 0, H - 1), at(p, w, H - 1), shell_rule);
+        icon(Icon::link, at(p, 24, H * 0.5f), glass_text, 0, 1.08f);
 
         auto [st, c] = status(f);
         const float rw = 34.f;
@@ -772,34 +770,27 @@ struct HostUi::Impl {
         const float pause_x = refresh_x - pause_w - 14.f;
         const float status_x = pause_x - sw - 16.f;
 
-        text_mid(p, H, 46.f, page_title(f), 16, fg, status_x - 56.f);
+        text_mid(p, H, 46.f, "MFO", 16, glass_text, status_x - 56.f);
 
-        // Status pill (clickable -> Diagnostics) with gentle breathing halo when live
         if (hit("##connection", at(p, status_x, 6), sw, 34)) page = Page::debug;
-        const float sh = unit(spring("##connection", 0, hover() ? 1.f : 0.f, 340, 26));
-        if (sh > 0.01f) rect(at(p, status_x, 6), sw, 34, with_alpha(soft, sh), 8, 0);
-        const ImVec2 dc = at(p, status_x + 11.f, H * 0.5f);
-        if (c == accent && !mokufu::reduced_motion()) {
-            const float pulse = 0.5f + 0.5f * std::sin(float(G::GetTime()) * 2.4f);
-            G::GetWindowDrawList()->AddCircleFilled(dc, (5.2f + 2.4f * pulse) * dpi(),
-                                                    with_alpha(accent, 0.14f * (1.f - 0.45f * pulse)), 20);
-        }
-        dot(dc, 3.5f, c);
-        text_mid(p, H, status_x + 21.f, st, 14, fg, sw - 24.f);
+        if (hover()) rect(at(p, status_x, 6), sw, 34, shell_hover, 7, 0);
+        const ImU32 signal = c == accent ? glass_accent : c == amber ? IM_COL32(249,203,135,255) : c == red ? glass_error : glass_secondary;
+        dot(at(p, status_x + 11.f, H * .5f), 3.f, signal);
+        text_mid(p, H, status_x + 21.f, st, 14, glass_text, sw - 24.f);
         tips.offer("UDP " + std::to_string(f.listen) + " → " + std::to_string(f.target) + "\n" + f.query);
 
-        line(at(p, pause_x - 8, 14), at(p, pause_x - 8, 32));
-        if (pause_w > 50.f) text_mid(p, H, pause_x, "暂停输出", 14, mute, 62.f);
+        line(at(p, pause_x - 8, 14), at(p, pause_x - 8, 32), shell_rule);
+        if (pause_w > 50.f) text_mid(p, H, pause_x, "暂停输出", 14, glass_text, 62.f);
         // Toggle center is +13 -> at y=10, toggle center = 23 == H/2!
         if (toggle("##output-pause", f.user_pause, at(p, pause_x + pause_w - 38.f, 10.f))) pause(b, m, f);
         tips.offer(f.user_pause ? "取消手动暂停；仍须通过端点安全确认。" : "暂停插件输出，保留接收与端点发现。");
 
-        line(at(p, refresh_x - 7, 14), at(p, refresh_x - 7, 32));
+        line(at(p, refresh_x - 7, 14), at(p, refresh_x - 7, 32), shell_rule);
         G::BeginDisabled(f.querying || port < 0 || port > 65535);
         bool go = hit("##refresh", at(p, refresh_x, 6), rw, 34);
         float rh = unit(spring("##refresh", 0, hover() ? 1.f : 0.f, 340, 26));
-        if (rh > 0.01f) rect(at(p, refresh_x, 6), rw, 34, with_alpha(soft, rh), 8, 0);
-        icon(Icon::refresh, at(p, refresh_x + rw * 0.5f, H * 0.5f), blend(mute, fg, 0.6f + 0.4f * rh),
+        if (rh > 0.01f) rect(at(p, refresh_x, 6), rw, 34, with_alpha(shell_hover, rh), 7, 0);
+        icon(Icon::refresh, at(p, refresh_x + rw * 0.5f, H * 0.5f), glass_text,
              rotation(discover_time, f.querying));
         tips.offer("重新发现 VRChat 端点");
         G::EndDisabled();
@@ -808,8 +799,7 @@ struct HostUi::Impl {
 
     void navigation(const Frame& f, ImVec2 p, float w) {
         constexpr float H = 52.f;
-        rect(p, w, H, bar, 0, 0);
-        line(at(p, 0, H - 1), at(p, w, H - 1));
+        line(at(p, 0, H - 1), at(p, w, H - 1), shell_rule);
         constexpr std::array pages = {Page::overview, Page::avatar, Page::debug};
         constexpr const char* names[] = {"概览", "我的头像", "连接与调试"};
         constexpr Icon icons[] = {Icon::home, Icon::person, Icon::link};
@@ -819,10 +809,11 @@ struct HostUi::Impl {
             const auto q = at(p, 12.f + i * (tw + 5.f), 5.f);
             if (hit("##page", q, tw, 38)) page = pages[i];
             const bool active = page == pages[i] || (i == 0 && page == Page::module);
-            if (active || hover()) rect(q, tw, 38, active ? sel : soft, 8, 0);
-            if (active) rect(at(q, 0, 43), tw, 3, accent, 2, 0);
-            icon(icons[i], at(q, 17, 19), active ? accent : mute);
-            text_mid(q, 38, 34, names[i], 15, fg, tw - 42.f);
+            const bool has_fill = hover();
+            if (has_fill) rect(q, tw, 38, shell_hover, 6, 0);
+            if (active) rect(at(q, 8, 43), tw - 16.f, 2, glass_accent, 1, 0);
+            icon(icons[i], at(q, 17, 19), active ? glass_accent : glass_secondary);
+            text_mid(q, 38, 34, names[i], 15, active ? glass_text : glass_secondary, tw - 42.f);
             if (i == 0 && updates.phase() == UpdatePhase::available) dot(at(q, tw - 9.f, 9), 3, accent);
             if (i == 2 && (!f.issues.empty() || !f.catalog.empty() || !f.udp.empty() || !f.receiver_error.empty()))
                 dot(at(q, tw - 9.f, 9), 3, amber);
@@ -845,66 +836,38 @@ struct HostUi::Impl {
         }
     };
 
-    void status_card(const char* id, ImVec2 q, float w, Page dst, Icon ico, const S& name, const S& sub, ImU32 dot_col = 0) {
-        constexpr float H = 90.f;
-        const bool go = hit(id, q, w, H);
-        const bool act = G::IsItemActive();
-        const float hv = unit(spring(id, 1, hover() ? 1.f : 0.f, 340, 26));
-        const float pr = unit(spring(id, 2, act ? 1.f : 0.f, 500, 28));
-        if (go) page = dst;
-        const ImVec2 cq = at(q, 0, pr * 1.2f);
-        if (hv > 0.02f) mokufu::draw_shadow(G::GetWindowDrawList(), cq, at(cq, w, H), px(12), hv * 1.2f);
-        rect(cq, w, H, blend(card, card_hover, hv), 12, blend(border, border_hi, hv * 0.75f));
-        icon(ico, at(cq, 26.f + 2.5f * hv, H * 0.5f), blend(mute, fg, 0.6f + 0.4f * hv), 0, 1.15f);
-        line(at(cq, 48, 24), at(cq, 48, H - 24));
-        if (dot_col) {
-            const float h1 = lineh_px(18), h2 = lineh_px(14), g = px(6);
-            const float y1 = snap(cq.y + (px(H) - (h1 + g + h2)) * 0.5f);
-            const float y2 = snap(y1 + h1 + g);
-            text_at({cq.x + px(62), y1}, name, 18, fg, w - 76.f);
-            dot({snap(cq.x + px(66)), snap(y2 + h2 * 0.5f)}, 3.3f, dot_col);
-            text_at({cq.x + px(76), y2}, sub, 14, mute, w - 90.f);
-        } else {
-            text_stack(cq, H, 62.f, name, 18, fg, sub, 14, mute, 6.f, w - 76.f);
-        }
-        tips.offer(sub);
-    }
-
     void identity_rail(const Frame& f) {
         const float w = width();
-        title("当前头像");
-        gap(12);
         const auto p = pos();
-        const float hh = std::clamp(w * 0.83f, 86.f, 216.f);
-        if (hit("##identity", p, w, hh)) page = Page::avatar;
-        rect(p, w, hh, hover() ? sel : soft, 12);
-        icon(Icon::person, at(p, w * .5f, hh * .44f), accent, 0, 2.45f);
-        text_center(at(p, 0, hh * .62f), w, 27, "未提供头像预览", 13, mute);
-        finish(p, hh);
-        gap(12);
-        paragraph(f.avatar.empty() ? "尚未识别头像" : f.avatar, fg, 19);
-        paragraph(f.face(), mute, 13);
-        gap(12);
+        constexpr float h = 68.f;
+        if (hit("##identity", p, w, h)) page = Page::avatar;
+        const auto fill = hover() ? shell_hover : IM_COL32(29,63,68,255);
+        rect(p, w, h, fill, 10, shell_rule);
+        icon(Icon::person, at(p, 22.f, h * .5f), glass_accent);
+        const auto name = f.avatar.empty() ? S("尚未识别头像") : f.avatar;
+        text_stack(p, h, 44.f, name, 15, glass_text,
+                   "头像参数 · " + f.face(), 13, glass_secondary, 4.f, w - 54.f);
+        tips.offer(name);
+        finish(p, h);
+        gap(8);
         const auto q = pos();
-        auto [label, color] = status(f);
-        status_card("##connection-card", q, w, Page::debug, Icon::link, "VRChat 连接", label,
-                    f.connected && !f.suspended ? IM_COL32(55, 127, 83, 255) : color);
-        finish(q, 90.f);
+        if (action("##connection-card", "查看连接详情", q, std::min(w, 140.f), Icon::link))
+            page = Page::debug;
+        finish(q, 34.f);
     }
 
     void overview(Backend& b, std::mutex& m, const Frame& f, const Options& o, bool stacked) {
-
         {
             Block a(entered, 2);
             float w = width();
             auto p = pos();
             bool narrow = w < 570.f;
-            text_mid(p, 34.f, 34.f, "快捷插件", 25, fg, narrow ? w - 34.f : w - 392.f);
-            icon(Icon::plugin, at(p, 13, 17), accent, 0, 1.20f);
+            text_mid(p, 34.f, 34.f, "插件  " + std::to_string(f.modules.size()), 23, glass_text, narrow ? w - 34.f : w - 392.f);
+            icon(Icon::plugin, at(p, 13, 17), glass_text, 0, 1.20f);
             float x = narrow ? 0.f : w - 350.f;
             const bool wrap = w < 350.f;
             float y = narrow ? 40.f : 0.f;
-            if (action("##import", "导入插件", at(p, x, y), 102.f, Icon::plus)) import_plugin(b, m, o);
+            if (action("##import", "导入插件", at(p, x, y), 102.f, Icon::plus, -10, false, true)) import_plugin(b, m, o);
             tips.offer("校验并导入外部 .json 插件清单");
             if (action("##rescan", "重新扫描", at(p, x + 110.f, y), 106.f, Icon::refresh, reload_time)) reload(b, m);
             if (action("##folder", "打开插件目录", at(p, wrap ? x : x + 224.f, wrap ? y + 40.f : y), 126.f, Icon::folder)) open_folder(o);
@@ -919,30 +882,29 @@ struct HostUi::Impl {
             if (!any) {
                 auto q = pos();
                 constexpr float EH = 96.f;
-                rect(q, w, EH);
-                icon(Icon::folder, at(q, 30, EH * 0.5f), mute, 0, 1.15f);
-                text_stack(q, EH, 56.f, module_filter.empty() ? "还没有插件" : "没有匹配的插件", 17, fg, module_filter.empty() ? "导入清单，或放入插件目录后重新扫描。" : "试试插件名称或 ID。", 14, mute, 6.f, w - 76.f);
+                rect(q, w, EH, IM_COL32(29,63,68,255), 8, shell_rule);
+                icon(Icon::folder, at(q, 30, EH * 0.5f), glass_accent, 0, 1.15f);
+                text_stack(q, EH, 56.f, module_filter.empty() ? "还没有插件" : "没有匹配的插件", 17, glass_text, module_filter.empty() ? "导入清单，或放入插件目录后重新扫描。" : "试试插件名称或 ID。", 14, glass_secondary, 6.f, w - 76.f);
                 finish(q, EH);
             }
             for (const auto& mod : f.modules) {
                 if (!has(label(mod), module_filter) && !has(mod.name, module_filter) && !has(mod.id, module_filter)) continue;
                 G::PushID(mod.id.c_str());
                 auto q = pos();
-                constexpr float H = 88.f;
+                constexpr float H = 64.f;
                 const bool go = hit("##select", q, w - 62.f, H);
                 const bool act = G::IsItemActive();
                 const float hv = unit(spring("##select", 0, hover() ? 1.f : 0.f, 340, 26));
                 const float pr = unit(spring("##select", 1, act ? 1.f : 0.f, 500, 28));
                 if (go) { selected = mod.id; page = Page::module; }
                 const ImVec2 cq = at(q, 0, pr * 1.0f);
-                if (hv > 0.02f) mokufu::draw_shadow(G::GetWindowDrawList(), cq, at(cq, w, H), px(12), hv * 1.0f);
-                rect(cq, w, H, blend(card, card_hover, hv), 12, blend(border, border_hi, hv * 0.75f));
+                const auto row_tint=with_alpha(shell_hover,hv);
+                rect(cq,w,H,row_tint,8,0);
+                line(at(cq,0,H),at(cq,w,H),shell_rule);
                 S name = label(mod);
                 S desc = mod.description.empty() ? mod.id : mod.description;
-                rect(at(cq, 14, 16), 56, 56, soft, 11, 0);
-                icon(Icon::plugin, at(cq, 42, H * .5f), accent, 0, 1.2f);
-                line(at(cq, 83, 18), at(cq, 83, H - 18));
-                text_stack(cq, H, 98, name, 18, fg, desc, 14, mute, 5.f, w - 166.f);
+                icon(Icon::plugin, at(cq, 25, H * .5f), glass_accent, 0, 1.05f);
+                text_stack(cq,H,50,name,18,glass_text,desc,14,glass_secondary,5.f,w-118.f);
                 tips.offer(desc + "\n" + applicability(f, mod));
                 if (toggle("##enabled", mod.enabled, at(cq, w - 54.f, (H - 26.f) / 2.f))) enable(b, m, f, mod);
                 tips.offer(modstate(f, mod));
@@ -965,7 +927,7 @@ struct HostUi::Impl {
             if (phase == UpdatePhase::verified || phase == UpdatePhase::launched) label = "正在启动安装";
             const auto p = pos();
             const float w = width(), bw = std::min(154.f, w);
-            title("应用更新");
+            text_mid(p, 36.f, 0.f, "应用更新", 17, glass_text, w < 250.f ? w : w - bw - 8.f);
             const float y = w < 250.f ? 40.f : 0.f;
             G::BeginDisabled(busy);
             if (action("##app-update", label, at(p, y ? 0.f : w - bw, y), bw, Icon::refresh, -10, busy)) {
@@ -978,11 +940,11 @@ struct HostUi::Impl {
             S status = "风弦 MFO " MFO_VERSION;
             if (install) status += "  →  " + updates.release()->version + "  ·  GitHub / pcwl049/mfo";
             else if (phase == UpdatePhase::current) status += "  ·  已是最新版本";
-            paragraph(status, install ? accent_soft : mute, 14);
+            paragraph(status, install ? glass_accent : glass_secondary, 14);
             if (phase == UpdatePhase::available)
-                paragraph("校验通过后将关闭 MFO，打开安装程序。", mute, 13);
+                paragraph("校验通过后将关闭 MFO，打开安装程序。", glass_secondary, 13);
             if (phase == UpdatePhase::failed)
-                paragraph(updates.error(), red, 13);
+                paragraph(updates.error(), glass_error, 13);
         }
     }
 
@@ -1003,13 +965,13 @@ struct HostUi::Impl {
         constexpr float row_cy = 34.f; // exact center line of label, track, and thumb
         const float lw = std::min(126.f, w * 0.28f);
         const float sw = std::max(16.f, w - lw);
-        text_mid(at(p, 0, row_cy - 16.f), 32.f, 0.f, keylabel(mod, k), 15, fg, lw - 10.f);
+        text_mid(at(p, 0, row_cy - 16.f), 32.f, 0.f, keylabel(mod, k), 15, glass_text, lw - 10.f);
 
         if (route != mod.routes.end() && route->toggle) {
             const bool on = v >= 0.5f;
             if (toggle("##face-toggle", on, at(p, lw + 8.f, row_cy - 13.f)))
                 publish(b, m, f, mod, k, on ? 0.f : 1.f);
-            text_mid(at(p, lw + 56.f, row_cy - 16.f), 32.f, 0.f, on ? "开启" : "关闭", 14, mute);
+            text_mid(at(p, lw + 56.f, row_cy - 16.f), 32.f, 0.f, on ? "开启" : "关闭", 14, glass_secondary);
             G::EndDisabled();
             G::PopID();
             return;
@@ -1041,13 +1003,13 @@ struct HostUi::Impl {
                 d->AddRectFilled(at(p, left, row_cy - 3.5f), at(p, left + len * x, row_cy + 3.5f),
                                  with_alpha(accent, 0.16f * lift), px(3.5f));
             }
-            rect(at(p, left, row_cy - 2.f), len * x, 4.f, accent, 2.f, 0);
+            rect(at(p, left, row_cy - 2.f), len * x, 4.f, glass_accent, 2.f, 0);
         }
         const ImVec2 thumb = at(p, xp, row_cy);
         if (lift > 0.02f) {
             d->AddCircleFilled(thumb, (9.5f + 2.5f * lift) * dpi(), with_alpha(accent, 0.22f * lift), 24);
         }
-        dot(thumb, 6.8f + 1.1f * lift, fg);
+        dot(thumb, 6.8f + 1.1f * lift, glass_accent);
 
         char n[16];
         std::snprintf(n, sizeof n, "%d%%", int(std::lround(v * 100)));
@@ -1066,7 +1028,7 @@ struct HostUi::Impl {
                                  {tri_c.x + px(4), tri_c.y - px(0.5f)},
                                  {tri_c.x, tri_c.y + px(3.5f)}, color(blend(card, soft, unit(pop))));
         }
-        text_center(bp, bw, 22.f, n, 13, blend(mute, fg, 0.55f + 0.45f * unit(pop)));
+        text_center(bp, bw, 22.f, n, 13, pop > .01f ? fg : glass_secondary);
         G::EndDisabled();
         G::PopID();
     }
@@ -1081,14 +1043,14 @@ struct HostUi::Impl {
         if (go) { open = !open; confirm_remove.clear(); }
         const float t = unit(spring("##advanced", 1, open ? 1.f : 0.f, 240, 23));
         const float hv = unit(spring("##advanced", 2, hot ? 1.f : 0.f, 340, 26));
-        rect(p, w, H, blend(card, card_hover, hv), 10, blend(border, border_hi, hv * 0.7f));
+        rect(p,w,H,blend(IM_COL32(29,63,68,255),shell_hover,hv),9,shell_rule);
         const ImVec2 c = at(p, 22, H * 0.5f);
         const float co = std::cos(t * 1.5708f), si = std::sin(t * 1.5708f);
         auto pt = [&](float x, float y) { return at(c, x * co - y * si, x * si + y * co); };
-        line(pt(-2, -4.5f), pt(2.5f, 0), blend(mute, fg, hv), 1.5f);
-        line(pt(2.5f, 0), pt(-2, 4.5f), blend(mute, fg, hv), 1.5f);
+        line(pt(-2, -4.5f), pt(2.5f, 0), blend(glass_secondary,glass_text,hv),1.5f);
+        line(pt(2.5f, 0), pt(-2, 4.5f), blend(glass_secondary,glass_text,hv),1.5f);
         const auto route_count = mod.routes.size() + mod.face_input.has_value();
-        text_mid(p, H, 40.f, "高级详情 · 路由与清单管理（" + std::to_string(route_count) + " 项）", 14, fg, w - 54.f);
+        text_mid(p, H, 40.f, "路由与清单（" + std::to_string(route_count) + " 项）", 14,glass_text,w-54.f);
         finish(p, H);
         if (t < 0.002f) return;
 
@@ -1097,22 +1059,23 @@ struct HostUi::Impl {
         const float drawer_h = std::max(1.f, ht * t);
         const ImVec2 top = pos(), end = at(top, w, drawer_h);
         auto* d = G::GetWindowDrawList();
-        const bool frost = mokufu::draw_backdrop(d, top, end, px(8), color(IM_COL32_WHITE));
-        d->AddRectFilled(top, end, color(frost ? with_alpha(panel, .78f) : panel), px(8));
+
+        d->AddRectFilled(top, end, color(IM_COL32(24,51,56,255)), px(8));
+        GlassControls dark;
         G::BeginChild("mapping", wh(w, drawer_h), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoBackground);
         G::PopStyleVar();
         G::PushStyleVar(ImGuiStyleVar_Alpha, G::GetStyle().Alpha * t);
-        paragraph("插件 ID：" + mod.id + "    版本：" + (mod.version.empty() ? "未声明" : mod.version), fg, 14);
-        paragraph("清单：" + pathstr(mod.path), mute, 13);
+        paragraph("插件 ID：" + mod.id + "    版本：" + (mod.version.empty() ? "未声明" : mod.version), glass_text, 14);
+        paragraph("清单：" + pathstr(mod.path), glass_secondary, 13);
         S ids;
         for (const auto& id : mod.avatar_ids) ids += (ids.empty() ? "" : "、") + id;
-        paragraph("适用头像：" + (ids.empty() ? "全部头像" : ids), mute, 13);
-        if (mod.pending_validation) paragraph("此清单标记了待核对的映射。", amber, 13);
+        paragraph("适用头像：" + (ids.empty() ? "全部头像" : ids), glass_secondary, 13);
+        if (mod.pending_validation) paragraph("此清单标记了待核对的映射。", IM_COL32(249,203,135,255), 13);
         gap(4);
         if (G::Button("更新清单…")) update_plugin(b, m, o, mod);
         G::SameLine();
         if (confirm_remove == mod.id) {
-            G::PushStyleColor(ImGuiCol_Text, red);
+            G::PushStyleColor(ImGuiCol_Text, glass_error);
             if (G::Button("确认移除")) remove_plugin(b, m, o, mod);
             G::PopStyleColor();
             G::SameLine();
@@ -1152,7 +1115,7 @@ struct HostUi::Impl {
             }
             G::EndTable();
         } else if (!route_count) {
-            paragraph("清单未声明路由。", mute, 13);
+            paragraph("清单未声明路由。", glass_secondary, 13);
         }
         auto claimed = mod.face_input ? mod.face_input->channels : FaceChannelMask{};
         for (const auto& r : mod.routes)
@@ -1163,14 +1126,14 @@ struct HostUi::Impl {
         const auto count = claimed.count();
         if (count) {
             gap(6);
-            paragraph("Face 通道声明  " + std::to_string(count) + " / " + std::to_string(face_channel_count), fg, 14);
+            paragraph("Face 通道声明  " + std::to_string(count) + " / " + std::to_string(face_channel_count), glass_text, 14);
             auto q = pos();
             float pitch = width() / 34.f;
             for (size_t i = 0; i < claimed.size(); i++)
                 rect(at(q, (i % 34) * pitch, float(i / 34) * 7.f), std::max(1.f, pitch - 2.f), 4.f,
-                     claimed[i] ? accent : rail, 1.f, 0);
+                     claimed[i] ? glass_accent : rail, 1.f, 0);
             finish(q, 21);
-            paragraph("高优先级的有效声明优先；同优先级按插件 ID 排序。", faint, 12);
+            paragraph("高优先级的有效声明优先；同优先级按插件 ID 排序。", glass_secondary, 12);
         }
         G::PopStyleVar();
         G::EndChild();
@@ -1185,8 +1148,8 @@ struct HostUi::Impl {
             constexpr float BH = 26.f;
             if (hit("##back", p, 86.f, BH)) page = Page::overview;
             const float bhv = unit(spring("##back", 0, hover() ? 1.f : 0.f, 340, 26));
-            icon(Icon::back, at(p, 6.f - 2.f * bhv, BH * 0.5f), blend(mute, fg, bhv));
-            text_mid(p, BH, 18.f, "返回概览", 13, blend(mute, fg, bhv), 68.f);
+            icon(Icon::back, at(p, 6.f - 2.f * bhv, BH * 0.5f), blend(glass_secondary, glass_text, bhv));
+            text_mid(p, BH, 18.f, "返回概览", 13, blend(glass_secondary, glass_text, bhv), 68.f);
             finish(p, BH + 4.f);
 
             p = pos();
@@ -1196,20 +1159,20 @@ struct HostUi::Impl {
             const float bw = textw(st, 12) + 18.f;
             const bool badge = tw + bw + 132.f < w;
             const float max_title = w - 52.f;
-            text_mid(p, HH, 0.f, name, 26, fg, std::min(max_title, badge ? tw + 4.f : max_title));
+            text_mid(p, HH, 0.f, name, 26, glass_text, std::min(max_title, badge ? tw + 4.f : max_title));
             if (badge) {
                 const ImVec2 bpos = at(p, tw + 14.f, (HH - 24.f) * 0.5f);
-                rect(bpos, bw, 24.f, soft, 6.f, border);
-                text_center(bpos, bw, 24.f, st, 12, mod.enabled ? accent : mute);
+                rect(bpos,bw,24.f,IM_COL32(29,63,68,255),6,shell_rule);
+                text_center(bpos, bw, 24.f, st, 12, mod.enabled ? glass_accent : glass_secondary);
             }
             const bool wide = w - tw - (badge ? bw + 24.f : 0.f) > 145.f;
-            if (wide) text_mid(p, HH, w - 110.f, "启用插件", 14, mute, 64.f);
+            if (wide) text_mid(p, HH, w - 110.f, "启用插件", 14, glass_secondary, 64.f);
             // Toggle height=26 centered in HH=36 -> y = (36 - 26) / 2 = 5.0
             if (toggle("##detail-toggle", mod.enabled, at(p, w - 38.f, 5.f))) enable(b, m, f, mod);
             tips.offer(st);
             finish(p, HH + 4.f);
-            if (!badge) paragraph(st, mod.enabled ? accent : mute, 13);
-            paragraph(mod.description.empty() ? "查看此插件的控件、路由与适用头像。" : mod.description, mute, 14);
+            if (!badge) paragraph(st, mod.enabled ? glass_accent : glass_secondary, 13);
+            if (!mod.description.empty()) paragraph(mod.description, glass_secondary, 14);
         }
         gap(20);
         std::set<S> existing;
@@ -1224,8 +1187,8 @@ struct HostUi::Impl {
                 Block a(entered, 1);
                 auto p = pos();
                 const float ht = 68.f + 56.f * keys.size();
-                rect(p, w, ht);
-                text_mid(at(p, 0, 14.f), 28.f, 22.f, "快捷调节", 17, fg, w - 44.f);
+                rect(p,w,ht,IM_COL32(29,63,68,255),10,shell_rule);
+                text_mid(at(p, 0, 14.f), 28.f, 22.f, "参数控制  " + std::to_string(keys.size()), 17,glass_text,w-44.f);
                 for (size_t i = 0; i < keys.size(); ++i)
                     knob(b, m, f, mod, keys[i], at(p, 22.f, 50.f + 56.f * i), w - 44.f);
                 finish(p, ht);
@@ -1240,24 +1203,24 @@ struct HostUi::Impl {
     }
 
     void avatar(Backend& b, std::mutex& m, const Frame& f) {
+        GlassControls dark;
         float w = width();
         {
             Block a(entered, 0);
             auto p = pos();
             constexpr float HH = 36.f;
-            text_mid(p, HH, 0.f, "我的头像", 26, fg, w - 120.f);
+            text_mid(p, HH, 0.f, "当前头像", 19, glass_text, w - 120.f);
             G::BeginDisabled(f.querying || port < 0 || port > 65535);
-            bool go = action("##rediscover", "重新发现", at(p, w - 110.f, 1.f), 110.f, Icon::refresh, discover_time, f.querying);
+            bool go = action("##rediscover", "重新发现", at(p, w - 110.f, 1.f), 110.f, Icon::refresh, discover_time, f.querying, true);
             G::EndDisabled();
             if (go) query(b, m);
             finish(p, HH + 4.f);
-            paragraph("查看当前头像，以及实际观测到的参数值。", mute, 14);
         }
         gap(18);
         {
             Block a(entered, 1);
             auto p = pos();
-            constexpr float H = 88.f;
+            constexpr float H = 68.f;
             const bool clickable = !f.avatar.empty();
             bool clicked = false;
             float hv = 0.f;
@@ -1265,10 +1228,10 @@ struct HostUi::Impl {
                 clicked = hit("##avatar-id", p, w, H);
                 hv = unit(spring("##avatar-id", 0, hover() ? 1.f : 0.f, 340, 26));
             }
-            rect(p, w, H, blend(card, card_hover, hv), 12, blend(border, border_hi, hv * 0.7f));
-            icon(Icon::person, at(p, 32, H * 0.5f), blend(mute, accent_soft, hv * 0.5f), 0, 1.45f);
+            rect(p,w,H,blend(IM_COL32(29,63,68,255),shell_hover,hv),10,shell_rule);
+            icon(Icon::person, at(p, 32, H * 0.5f), glass_accent, 0, 1.45f);
             S name = f.avatar.empty() ? "等待头像标识" : f.avatar;
-            text_stack(p, H, 62.f, name, 16, fg, f.face(), 14, mute, 6.f, w - 84.f);
+            text_stack(p, H, 62.f, name,16,glass_text,f.face(),14,glass_secondary, 6.f, w - 84.f);
             if (clickable) {
                 if (clicked) { G::SetClipboardText(f.avatar.c_str()); note("已复制头像 ID"); }
                 tips.offer("点击复制：" + f.avatar);
@@ -1278,7 +1241,7 @@ struct HostUi::Impl {
         gap(20);
         {
             Block a(entered, 2);
-            paragraph("头像参数  " + std::to_string(f.params.size()), fg, 18);
+            paragraph("头像参数  " + std::to_string(f.params.size()), glass_text, 18);
             gap(4);
             search("param-search", "筛选参数路径或观测值…", param_filter, w, tips);
             gap(6);
@@ -1289,7 +1252,7 @@ struct HostUi::Impl {
                     rows.push_back(&kv);
             if (rows.empty()) {
                 gap(8);
-                paragraph(f.params.empty() ? "尚未发现头像参数。可点击重新发现，或等待头像发出 OSC。" : "没有匹配的参数。", mute, 14);
+                paragraph(f.params.empty() ? "尚未发现头像参数。可点击重新发现，或等待头像发出 OSC。" : "没有匹配的参数。", glass_secondary, 14);
             } else if (G::BeginTable("parameters", 3,
                                      ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH,
                                      {0, std::max(px(120), G::GetContentRegionAvail().y - px(4))})) {
@@ -1306,6 +1269,7 @@ struct HostUi::Impl {
                         G::PushID(k.c_str());
                         G::TableNextRow();
                         G::TableNextColumn();
+                        G::PushStyleColor(ImGuiCol_Text, glass_text);
                         G::AlignTextToFramePadding();
                         SV n = k;
                         if (n.starts_with("/avatar/parameters/")) n.remove_prefix(19);
@@ -1316,9 +1280,10 @@ struct HostUi::Impl {
                         S s = v ? val(*v) : "未观测";
                         auto end = s.find_first_of("\r\n");
                         G::TextUnformatted(s.data(), s.data() + (end == s.npos ? s.size() : end));
+                        G::PopStyleColor();
                         tips.offer(s);
                         G::TableNextColumn();
-                        if (G::SmallButton("复制")) { G::SetClipboardText(k.c_str()); note("已复制参数路径"); }
+                        if (G::Button("复制")) { G::SetClipboardText(k.c_str()); note("已复制参数路径"); }
                         G::PopID();
                     }
                 }
@@ -1328,73 +1293,151 @@ struct HostUi::Impl {
     }
 
     void debug(Backend& b, std::mutex& m, const Frame& f, const Options& o) {
-        {
-            Block a(entered, 0);
-            title("连接与调试");
-            gap(4);
-            paragraph("端点、接收服务与实时状态总线。", mute, 14);
-        }
-        gap(18);
+        GlassControls dark;
         {
             Block a(entered, 1);
-            paragraph("OSC 连接", fg, 18);
-            gap(4);
-            auto p = pos();
-            float w = width();
-            text_mid(p, 34.f, 0.f, "UDP 接收：" + std::to_string(f.listen) + "    目标：" + std::to_string(f.target),
-                     14, fg, w - 120.f);
-            if (action("##rebind", "重试绑定", at(p, w - 108.f, 0.f), 108.f, Icon::refresh))
-                command(m, [&] {
-                    b.retry_udp();
-                    note(b.socket_error.empty() ? "UDP 已绑定，当前无需重试" : "已请求重试 UDP 绑定");
-                });
-            finish(p, 38.f);
-            char bfr[192];
-            std::snprintf(bfr, sizeof bfr, "接收 %.1f 包/秒 · 累计 %llu     发送 %.1f 包/秒 · 累计 %llu",
-                          rx_rate, static_cast<unsigned long long>(f.received),
-                          tx_rate, static_cast<unsigned long long>(f.sent));
-            paragraph(bfr, mute, 14);
-            paragraph(S("输出：") + (f.user_pause ? "手动暂停" : f.transport_pause ? "暂停，正在确认端点" : "未暂停") +
-                          (f.user_pause && f.transport_pause ? " · 同时等待端点确认" : ""),
-                      mute, 14);
-            if (!f.udp.empty()) paragraph("UDP：" + f.udp, red, 14);
-            paragraph("本地 OSCQuery：" + (f.http ? "127.0.0.1:" + std::to_string(f.http) : S("等待接收服务")), mute, 14);
-            if (f.http) {
-                const S base = "http://127.0.0.1:" + std::to_string(f.http);
-                if (G::SmallButton("复制 /?MODULES")) { G::SetClipboardText((base + "/?MODULES").c_str()); note("已复制 /?MODULES 地址"); }
-                G::SameLine();
-                if (G::SmallButton("复制 /?AVATAR_STATE")) { G::SetClipboardText((base + "/?AVATAR_STATE").c_str()); note("已复制 /?AVATAR_STATE 地址"); }
-            }
-            if (!f.receiver.empty() && f.receiver != f.receiver_error) paragraph(f.receiver, mute, 13);
-            if (!f.receiver_error.empty()) paragraph("接收服务：" + f.receiver_error, red, 14);
+            const float w=width();
+            auto p=pos();
+            const bool wide=w>=610;
+            const float nw=wide?(w-48)/3:w;
+            const bool paused=f.user_pause || f.transport_pause || f.suspended;
+            const S gate=f.user_pause && f.transport_pause ? "手动暂停 / 等待端点" : f.user_pause ? "手动暂停" :
+                         f.transport_pause ? "等待端点确认" : f.suspended ? "输出已暂停" : "输出未暂停";
+            auto node=[&](int i, SV name, SV state, ImU32 ink) {
+                auto q=wide?at(p,i*(nw+24),0):at(p,0,i*65.f);
+                rect(q,nw,wide?61.f:54.f,IM_COL32(29,63,68,255),8,shell_rule);
+                line(at(q,2,12),at(q,2,wide?49.f:43.f),ink==red?glass_error:ink==amber?IM_COL32(249,203,135,255):shell_rule,2);
+                text_mid(q,31,12,name,17,glass_text,nw-24);
+                text_mid(at(q,0,wide?29.f:25.f),26,12,state,14,ink==red?glass_error:ink==amber?IM_COL32(249,203,135,255):glass_secondary,nw-24);
+                if(i==2) return;
+                auto e=wide?at(q,nw+19,30):at(q,19,63);
+                line(wide?at(e,-15,0):at(e,0,-12),e,glass_accent,2);
+                line(wide?at(e,-5,-4):at(e,-4,-5),e,glass_accent,2);
+                line(wide?at(e,-5,4):at(e,4,-5),e,glass_accent,2);
+            };
+            const bool rx_error=!f.udp.empty() || !f.receiver_error.empty();
+            node(0,"01   UDP 输入",rx_error?"接收异常":rx_rate>0?"正在接收":f.received?"当前无流量":"尚未收到数据",rx_error?red:mute);
+            node(1,"02   MFO 路由",gate,paused?amber:mute);
+            node(2,"03   VRChat / OSC 目标",!f.udp.empty()?"UDP 异常":paused?"输出已暂停":tx_rate>0?"正在向目标发送":f.sent?"当前无流量":"尚未发送数据",
+                 !f.udp.empty()?red:paused?amber:mute);
+            finish(p,wide?61.f:184.f);
+            gap(8);
+            p=pos();
+            const bool paired=w>=416;
+            const float mw=paired?(w-8)/2:w;
+            auto meter=[&](ImVec2 q, SV name,double rate,uint64_t count) {
+                char speed[64],total[80];
+                std::snprintf(speed,sizeof speed,"%.1f 包/秒",rate);
+                std::snprintf(total,sizeof total,"累计 %llu 包",static_cast<unsigned long long>(count));
+                line(at(q,0,0),at(q,mw,0),border,1);
+                text_mid(q,26,12,name,14,glass_secondary,mw-24);
+                text_mid(at(q,0,25),34,12,speed,24,glass_text,mw-24);
+                text_mid(at(q,0,60),24,12,total,14,glass_secondary,mw-24);
+            };
+            meter(p,"RX   接收速率",rx_rate,f.received);
+            meter(paired?at(p,mw+8,0):at(p,0,94), "TX   发送速率",tx_rate,f.sent);
+            finish(p,paired?88.f:182.f);
+            gap(8);
+            paragraph("监听 UDP " + (f.listen?std::to_string(f.listen):S("未知")) + "   /   目标 UDP " +
+                      (f.target?std::to_string(f.target):S("未知")) + "   /   " +
+                      (f.connected?"已发现远端 OSCQuery":"远端 OSCQuery 未确认"),glass_secondary,14);
+            if (!f.udp.empty()) paragraph("UDP：" + f.udp, glass_error, 14);
+            if (!f.receiver_error.empty()) paragraph("接收服务：" + f.receiver_error, glass_error, 14);
             gap(6);
-            G::AlignTextToFramePadding();
-            G::TextUnformatted("远端 HTTP");
-            G::SameLine();
-            G::SetNextItemWidth(px(84));
-            G::InputInt("##port", &port, 0, 0);
-            G::SameLine();
-            G::BeginDisabled(f.querying || port < 0 || port > 65535);
-            if (G::Button("查询 VRChat")) query(b, m);
-            G::EndDisabled();
-            paragraph(port < 0 || port > 65535 ? "端口范围为 0–65535。" : "0 表示自动发现，也可指定 VRChat 的 HTTP 端口。", faint, 12);
-            paragraph((f.querying ? S("查询中：") : S("最近查询：")) + f.query, mute, 13);
-            if (f.remote) paragraph("最近发现的远端 HTTP：" + std::to_string(f.remote), mute, 13);
-            gap(10);
-            paragraph("插件目录", fg, 17);
-            paragraph(pathstr(o.modules), mute, 13);
-            if (!f.catalog.empty()) paragraph(f.catalog, red, 13);
-            for (const auto& i : f.issues) {
-                const auto status = i.kind == ModuleIssueKind::face_input ? "面捕输入异常" :
-                                    (i.retained ? "保留上个有效版本" : "未加载");
-                paragraph(pathstr(i.path.filename()) + " · " + status + " · " + i.message,
-                          amber, 13);
+            if (G::CollapsingHeader("端点与接收服务###debug-endpoints")) {
+                G::PushID("endpoint-tools");
+                const auto section = [&](const char* title, bool discovery) {
+                    const auto p = G::GetCursorScreenPos();
+                    const auto at = [&](float x, float y) { return ImVec2(p.x+px(x),p.y+px(y)); };
+                    if (discovery) {
+                        G::GetWindowDrawList()->AddCircle(at(7,8),px(4.5f),color(glass_accent),16,px(1.4f));
+                        line(at(10,11),at(15,16),glass_accent,1.4f);
+                    } else {
+                        line(at(8,2),at(8,11),glass_accent,1.4f);
+                        line(at(4,7),at(8,11),glass_accent,1.4f);
+                        line(at(8,11),at(12,7),glass_accent,1.4f);
+                        line(at(2,12),at(2,16),glass_accent,1.4f);
+                        line(at(2,16),at(14,16),glass_accent,1.4f);
+                        line(at(14,16),at(14,12),glass_accent,1.4f);
+                    }
+                    G::Dummy(wh(18,18)); G::SameLine();
+                    paragraph(title,glass_text,16);
+                };
+                gap(4);
+                const auto local = [&]{
+                section("本机接收",false);
+                paragraph("OSC 输入 · UDP   " + (f.listen ? std::to_string(f.listen) : S("未绑定")),
+                          f.listen ? glass_text : glass_secondary,14);
+                if (G::Button("重试 UDP 绑定##rebind"))
+                    command(m,[&]{
+                        b.retry_udp();
+                        note(b.socket_error.empty()?"UDP 已绑定，当前无需重试":"已请求重试 UDP 绑定");
+                    });
+                const S base = f.http ? "http://127.0.0.1:" + std::to_string(f.http) : S{};
+                paragraph("本机 OSCQuery   " + (base.empty()?S("等待接收服务"):base),glass_secondary,14);
+                G::BeginDisabled(base.empty());
+                if (G::Button("复制模块列表链接")) { G::SetClipboardText((base+"/?MODULES").c_str()); note("已复制模块列表链接"); }
+                if (width()>=350.f) G::SameLine();
+                if (G::Button("复制头像状态链接")) { G::SetClipboardText((base+"/?AVATAR_STATE").c_str()); note("已复制头像状态链接"); }
+                G::EndDisabled();
+                if (!f.receiver.empty() && f.receiver != f.receiver_error) paragraph(f.receiver, glass_secondary,13);
+                if (!f.receiver_error.empty()) paragraph(f.receiver_error, glass_error, 13);
+                };
+                const auto discovery = [&]{
+                section("发现 VRChat",true);
+                auto* state = G::GetStateStorage();
+                const auto modeId=G::GetID("manual-mode"), draftId=G::GetID("manual-port");
+                bool manual=state->GetBool(modeId,port!=0);
+                int draft=state->GetInt(draftId, port!=0 ? port : 0);
+                G::BeginDisabled(f.querying);
+                G::PushStyleColor(ImGuiCol_Text, glass_text);
+                if (G::RadioButton("自动发现",!manual)) { manual=false; port=0; state->SetBool(modeId,false); }
+                if (width()>=250.f) G::SameLine();
+                if (G::RadioButton("手动端口",manual)) { manual=true; state->SetBool(modeId,true); }
+                G::PopStyleColor();
+                if (manual) {
+                    paragraph("VRChat 的 OSCQuery HTTP 端口",glass_secondary,13);
+                    G::SetNextItemWidth(std::min(px(126),G::GetContentRegionAvail().x));
+                    if (G::InputInt("##manual-http",&draft,0,0)) state->SetInt(draftId,draft);
+                    if (draft<1 || draft>65535) paragraph("请输入 1 至 65535 之间的端口。",glass_error,13);
+                }
+                G::BeginDisabled(manual && (draft<1 || draft>65535));
+                if (G::Button(f.querying?"正在查询…###query":"查询 VRChat###query")) {
+                    port=manual?draft:0;
+                    query(b,m);
+                }
+                G::EndDisabled(); G::EndDisabled();
+                if (f.querying) paragraph("正在等待 OSCQuery 响应。",glass_accent,13);
+                else paragraph("最近查询：" + (f.query.empty()?S("暂无结果"):f.query),glass_secondary,13);
+                if (f.remote) paragraph("最近发现的远端 HTTP 端口：" + std::to_string(f.remote),glass_secondary,13);
+                };
+                if (width()>=600.f && G::BeginTable("endpoint-layout",2,
+                     ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV)) {
+                    G::TableNextColumn(); local();
+                    G::TableNextColumn(); discovery();
+                    G::EndTable();
+                } else {
+                    local(); gap(6); G::Separator(); gap(6); discovery();
+                }
+                G::PopID();
+            }
+            const S label="插件诊断 · "+std::to_string(f.issues.size()+(f.catalog.empty()?0u:1u))+" 项异常###debug-plugins";
+            if (G::CollapsingHeader(label.c_str())) {
+                paragraph("插件目录", glass_text, 17);
+                paragraph(pathstr(o.modules), glass_secondary, 13);
+                if (!f.catalog.empty()) paragraph(f.catalog, glass_error, 13);
+                for (const auto& i : f.issues) {
+                    const auto status = i.kind == ModuleIssueKind::face_input ? "面捕输入异常" :
+                                        (i.retained ? "保留上个有效版本" : "未加载");
+                    paragraph(pathstr(i.path.filename()) + " · " + status + " · " + i.message,
+                              glass_error, 14);
+                }
             }
         }
         gap(16);
         {
             Block a(entered, 2);
-            paragraph("实时状态总线", fg, 18);
+            paragraph("实时状态  " + std::to_string(f.states.size()), glass_text, 18);
             gap(4);
             search("bus-search", "筛选状态、类型或值…", bus_filter, width(), tips);
             gap(6);
@@ -1404,7 +1447,7 @@ struct HostUi::Impl {
                 if (has(kv.first, bus_filter) || has(type_name(kv.second), bus_filter) || has(val(kv.second), bus_filter))
                     rows.push_back(&kv);
             if (rows.empty()) {
-                paragraph(f.states.empty() ? "尚未收到状态。" : "没有匹配的状态。", mute, 14);
+                paragraph(f.states.empty() ? "尚未收到状态。" : "没有匹配的状态。", glass_secondary, 14);
             } else if (G::BeginTable("live-bus", 3,
                                      ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH,
                                      {0, std::max(px(140), G::GetContentRegionAvail().y - px(4))})) {
@@ -1420,16 +1463,16 @@ struct HostUi::Impl {
                         auto& [k, v] = *rows[i];
                         G::TableNextRow();
                         G::TableNextColumn();
-                        G::TextUnformatted(k.c_str());
+                        G::PushStyleColor(ImGuiCol_Text, glass_text); G::TextUnformatted(k.c_str()); G::PopStyleColor();
                         tips.offer(k);
                         G::TableNextColumn();
-                        G::TextUnformatted(type_name(v));
+                        G::PushStyleColor(ImGuiCol_Text, glass_secondary); G::TextUnformatted(type_name(v)); G::PopStyleColor();
                         G::TableNextColumn();
                         S s = val(v);
                         auto e = s.find_first_of("\r\n");
                         auto ch = changed.find(k);
                         float t = ch != changed.end() ? phase(ch->second, 0.48f) : 1.f;
-                        G::PushStyleColor(ImGuiCol_Text, blend(accent, fg, t));
+                        G::PushStyleColor(ImGuiCol_Text, blend(glass_accent, glass_text, t));
                         G::TextUnformatted(s.data(), s.data() + (e == s.npos ? s.size() : e));
                         G::PopStyleColor();
                         tips.offer(s);
@@ -1494,7 +1537,6 @@ struct HostUi::Impl {
         const float rw = split ? std::clamp(w * .26f, 232.f, 360.f) : 0.f;
         const float ww = w - rw;
         const float inset = std::clamp(ww * .035f, 12.f, 34.f);
-        rect(body, ww, ch, card, 0, 0);
         place(body);
         G::PushStyleVar(ImGuiStyleVar_WindowPadding, wh(inset, 24));
         G::BeginChild("workspace", wh(std::max(1.f, ww), ch), ImGuiChildFlags_AlwaysUseWindowPadding);
@@ -1509,8 +1551,8 @@ struct HostUi::Impl {
             G::SetScrollY(0);
         }
         if (!error.empty()) {
-            paragraph("操作未完成：" + error, red, 14);
-            if (G::SmallButton("关闭提示")) error.clear();
+            paragraph("操作未完成：" + error, glass_error, 14);
+            if (G::Button("关闭提示")) error.clear();
             gap(6);
         }
         if (page == Page::overview) {
@@ -1535,8 +1577,7 @@ struct HostUi::Impl {
         G::EndChild();
         if (split) {
             const auto q = at(body, ww, 0);
-            rect(q, rw, ch, panel, 0, 0);
-            line(q, at(q, 0, ch));
+            line(q, at(q, 0, ch), shell_rule);
             place(q);
             G::PushStyleVar(ImGuiStyleVar_WindowPadding, wh(19, 24));
             G::BeginChild("identity-rail", wh(rw, ch), ImGuiChildFlags_AlwaysUseWindowPadding);

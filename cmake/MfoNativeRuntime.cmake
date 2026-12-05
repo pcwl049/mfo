@@ -26,10 +26,9 @@ mfo_replace([=[        glClearColor(bg.x, bg.y, bg.z, bg.w);]=] [=[
             glfwGetWindowAttrib(window, GLFW_TRANSPARENT_FRAMEBUFFER) == GLFW_TRUE);
         // DWM interprets the backbuffer as premultiplied alpha.
         if (mfo_live) {
-            // Paint the entire client including the caption. Even a WGL path that
-            // discards alpha presents a light surface; DWM can supply the remainder.
+            // Match the caption and client tint when compositing via WGL.
             const float a = acrylic ? .89f : 1.f;
-            glClearColor(a * (250.f/255.f), a * (246.f/255.f), a * (248.f/255.f), a);
+            glClearColor(a * (19.f/255.f), a * (59.f/255.f), a * (65.f/255.f), a);
         }
         else glClearColor(bg.x, bg.y, bg.z, bg.w);
 ]=])

@@ -53,10 +53,10 @@ bool update_native_backdrop(HWND hwnd, bool framebuffer) {
 namespace {
 constexpr int kWidth = 512, kHeight = 320;
 using Pixel = std::array<unsigned char, 4>;
-constexpr Pixel kTop{250, 245, 248, 255}, kBase{248, 243, 246, 255};
+constexpr Pixel kTop{23, 64, 70, 255}, kBase{19, 59, 65, 255};
 
 // The external texture and CPU fallback sample exactly the same material.
-// A low-amplitude lilac wash at the top is the only ambient channel.
+// A low-amplitude teal wash at the top is the only ambient channel.
 Pixel sample(float x, float y, float breath = 1.0f) {
     const float dx = (x - 0.58f) * 1.9f;
     const float dy = (y + 0.07f) * 3.15f;

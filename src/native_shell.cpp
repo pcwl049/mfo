@@ -1,3 +1,4 @@
+#include "glass_tint.hpp"
 #include "native_shell.hpp"
 #include <dwmapi.h>
 #include <d3d11.h>
@@ -109,8 +110,8 @@ static bool title_control(int i,float d,float top,bool zoom){
  ImGui::PopStyleColor();auto lo=ImGui::GetItemRectMin(),hi=ImGui::GetItemRectMax();
  bool hover=ImGui::IsItemHovered();
  bool focus=ImGui::IsItemFocused()&&ImGui::GetIO().NavVisible;
- auto* dl=ImGui::GetWindowDrawList();if(hover)dl->AddRectFilled(lo,hi,i==2?IM_COL32(174,37,57,255):IM_COL32(187,213,225,255));
- auto c=i==2&&hover?IM_COL32_WHITE:IM_COL32(23,49,66,255);float x=(lo.x+hi.x)/2,y=(lo.y+hi.y)/2;
+ auto* dl=ImGui::GetWindowDrawList();if(hover)dl->AddRectFilled(lo,hi,i==2?IM_COL32(174,37,57,255):IM_COL32(144,190,222,255));
+ auto c=(i==2 || !hover)?IM_COL32_WHITE:IM_COL32(23,49,66,255);float x=(lo.x+hi.x)/2,y=(lo.y+hi.y)/2;
  auto P=[&](float a,float b){return ImVec2(x+a*d,y+b*d);};auto L=[&](float a,float b,float u,float v){dl->AddLine(P(a,b),P(u,v),c,1.65f*d);};
  if(!i)L(-6,0,6,0);else if(i==2){L(-5,-5,5,5);L(-5,5,5,-5);}else if(!zoom){L(-5,-5,5,-5);L(5,-5,5,5);L(5,5,-5,5);L(-5,5,-5,-5);}else{L(-3,-6,6,-6);L(6,-6,6,3);L(6,3,4,3);L(-3,-6,-3,-4);L(-6,-3,3,-3);L(3,-3,3,6);L(3,6,-6,6);L(-6,6,-6,-3);}
  if(focus)dl->AddLine({x-9*d,hi.y-4*d},{x+9*d,hi.y-4*d},IM_COL32(14,84,111,255),2*d);
@@ -223,10 +224,11 @@ int native_shell(window::Placement& p,window::Session& session,bool smoke,bool l
  if(done||state.busy||!IsWindow(h))return;
  struct FrameGuard{bool& busy;FrameGuard(bool& b):busy(b){busy=true;}~FrameGuard(){busy=false;}} rendering(state.busy);
  if(dirty){dirty=false;active=false;if(live&&material_ok()){BOOL on=TRUE;if(SUCCEEDED(DwmSetWindowAttribute(h,DWMWA_USE_HOSTBACKDROPBRUSH,&on,sizeof(on))))try{back.Brush(comp.CreateHostBackdropBrush());active=true;}catch(hresult_error const&){}}
- if(!active)back.Brush(comp.CreateColorBrush({255,250,246,248}));set_composition_material(active);}
- RECT r{};GetClientRect(h,&r);int W=r.right,H=r.bottom;if(!W||!H||IsIconic(h)){if(!nested)Sleep(30);return;}if(nested && (W!=oldW||H!=oldH))return; // ResizeBuffers may block: resize once control returns to the outer pump.
+ if(!active)back.Brush(nullptr); // Opaque swap-chain clear supplies the entire solid material.
+ set_composition_material(active);}
+ RECT r{};GetClientRect(h,&r);int W=r.right,H=r.bottom;if(!W||!H||IsIconic(h)){if(!nested)Sleep(30);return;}// Sample the latest committed client size once per frame, including modal timer ticks.
  if(W!=oldW||H!=oldH){root.Size({float(W),float(H)});if(diag){SetPropW(h,L"MFO.RootWidth",(HANDLE)(INT_PTR)int(root.Size().x));SetPropW(h,L"MFO.RootHeight",(HANDLE)(INT_PTR)int(root.Size().y));}ctx->OMSetRenderTargets(0,nullptr,nullptr);rt=nullptr;check_hresult(sw->ResizeBuffers(0,W,H,DXGI_FORMAT_UNKNOWN,0));com_ptr<ID3D11Texture2D> buf;check_hresult(sw->GetBuffer(0,__uuidof(ID3D11Texture2D),buf.put_void()));check_hresult(dev->CreateRenderTargetView(buf.get(),nullptr,rt.put()));oldW=W;oldH=H;}
- float dpi=GetDpiForWindow(h)/96.f;ImGui::GetStyle().FontScaleDpi=dpi;ImGui_ImplDX11_NewFrame();if(!diag)ImGui_ImplWin32_NewFrame();else{io.DisplaySize={float(W),float(H)};io.DeltaTime=1.f/60.f;}ImGui::NewFrame();ImGui::PushFont(nullptr,mokufu::theme().fontMd);if(diag){const auto v=mokufu::anim().spring_from(mokufu::channel_key(0x4d464f,0x71),0.f,1.f,io.DeltaTime);if(frames>=2 && v>0.001f)SetPropW(h,L"MFO.AnimStep",(HANDLE)(INT_PTR)(1+static_cast<int>(v*10000)));}auto* vp=ImGui::GetMainViewport();float top=44*dpi;
+ float dpi=GetDpiForWindow(h)/96.f;ImGui::GetStyle().FontScaleDpi=dpi;ImGui_ImplDX11_NewFrame();if(!diag)ImGui_ImplWin32_NewFrame();else io.DeltaTime=1.f/60.f;io.DisplaySize={float(W),float(H)};ImGui::NewFrame();ImGui::PushFont(nullptr,mokufu::theme().fontMd);if(diag){const auto v=mokufu::anim().spring_from(mokufu::channel_key(0x4d464f,0x71),0.f,1.f,io.DeltaTime);if(frames>=2 && v>0.001f)SetPropW(h,L"MFO.AnimStep",(HANDLE)(INT_PTR)(1+static_cast<int>(v*10000)));}auto* vp=ImGui::GetMainViewport();float top=44*dpi;
  ImGui::SetNextWindowPos({vp->Pos.x,vp->Pos.y+top});ImGui::SetNextWindowSize({vp->Size.x,vp->Size.y-top});ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{24,24});ImGui::Begin("##host",nullptr,ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoBringToFrontOnFocus|ImGuiWindowFlags_NoBackground|(mokufu::scroll::enabled()?ImGuiWindowFlags_NoScrollWithMouse:0));mokufu::scroll::apply("mokufu/host");done=draw();ImGui::End();ImGui::PopStyleVar();
  ImGui::SetNextWindowPos({vp->Pos.x+W-138*dpi,vp->Pos.y});ImGui::SetNextWindowSize({138*dpi,top});ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0});ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});ImGui::Begin("##sys",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar);for(int i=0;i<3;++i){if(i)ImGui::SameLine();if(title_control(i,dpi,top,IsZoomed(h)!=FALSE)){if(i==0)ShowWindow(h,SW_MINIMIZE);else if(i==1)ShowWindow(h,IsZoomed(h)?SW_RESTORE:SW_MAXIMIZE);else PostMessageW(h,WM_CLOSE,0,0);}}ImGui::End();ImGui::PopStyleVar(2);
  ImGui::PopFont();if(diag && GetEnvironmentVariableW(L"MFO_PROBE_MARKER",nullptr,0)>0){auto* fg=ImGui::GetForegroundDrawList();auto xy=vp->Pos;fg->AddRectFilled({xy.x+8,xy.y+8},{xy.x+40,xy.y+40},IM_COL32(255,0,255,255));fg->AddRectFilled({xy.x+48,xy.y+8},{xy.x+64,xy.y+24},(frames/12)%2?IM_COL32(0,255,0,255):IM_COL32(255,255,0,255));}ImGui::Render();
@@ -240,7 +242,7 @@ int native_shell(window::Placement& p,window::Session& session,bool smoke,bool l
      }
    }
  }
- auto v=rt.get();ctx->OMSetRenderTargets(1,&v,nullptr);float a=active?.64f:1.f;float color[]{a*250/255,a*246/255,a*248/255,a};ctx->ClearRenderTargetView(v,color);ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());auto presented=sw->Present(nested?0:1,nested?DXGI_PRESENT_DO_NOT_WAIT:0);if(nested && presented==DXGI_ERROR_WAS_STILL_DRAWING)return;check_hresult(presented);if(diag&&nested&&presented==S_OK)SetPropW(h,L"MFO.ModalFrames",(HANDLE)(INT_PTR)++state.presented);if(diag){SetPropW(h,L"MFO.Frame",(HANDLE)(INT_PTR)(frames+1));SetPropW(h,L"MFO.PresentStatus",(HANDLE)(INT_PTR)(1+presented));if(IsWindowVisible(h)&&presented==S_OK)SetPropW(h,L"MFO.VisibleFrame",(HANDLE)(INT_PTR)(frames+1));}if(!frames){if(diag){SetPropW(h,L"MFO.NativeMaterial",(HANDLE)(INT_PTR)(active?1:2));SetPropW(h,L"MFO.NativeReady",(HANDLE)1);}else if(!smoke)session.present(h);}++frames;if((limit&&frames>=limit)||(smoke&&!diag&&frames>=4))done=true;if(diag&&!nested&&!IsWindowVisible(h))Sleep(20);
+ auto v=rt.get();ctx->OMSetRenderTargets(1,&v,nullptr);float a=active?.64f:1.f;float color[]{a*tint::red/255,a*tint::green/255,a*tint::blue/255,a};ctx->ClearRenderTargetView(v,color);ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());auto presented=sw->Present(nested?0:1,nested?DXGI_PRESENT_DO_NOT_WAIT:0);if(nested && presented==DXGI_ERROR_WAS_STILL_DRAWING)return;check_hresult(presented);if(diag&&nested&&presented==S_OK)SetPropW(h,L"MFO.ModalFrames",(HANDLE)(INT_PTR)++state.presented);if(diag){SetPropW(h,L"MFO.Frame",(HANDLE)(INT_PTR)(frames+1));SetPropW(h,L"MFO.PresentStatus",(HANDLE)(INT_PTR)(1+presented));if(IsWindowVisible(h)&&presented==S_OK)SetPropW(h,L"MFO.VisibleFrame",(HANDLE)(INT_PTR)(frames+1));}if(!frames){if(diag){SetPropW(h,L"MFO.NativeMaterial",(HANDLE)(INT_PTR)(active?1:2));SetPropW(h,L"MFO.NativeReady",(HANDLE)1);}else if(!smoke)session.present(h);}++frames;if((limit&&frames>=limit)||(smoke&&!diag&&frames>=4))done=true;if(diag&&!nested&&!IsWindowVisible(h))Sleep(20);
  };
  modal=&state;struct ResetModal{~ResetModal(){modal=nullptr;}} resetModal;
  while(IsWindow(h)&&!done){

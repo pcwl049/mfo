@@ -1,3 +1,4 @@
+#include "glass_tint.hpp"
 #include "native_shell.hpp"
 #include "backdrop.hpp"
 #include "backend.hpp"
@@ -51,7 +52,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             cfg.maxFrames=smoke?4:0;
             result=mokufu::run(cfg,[&]{
                 if(!smoke)window.present(static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw));
-                auto* vp=ImGui::GetMainViewport();ImGui::GetBackgroundDrawList()->AddRectFilled(vp->Pos,{vp->Pos.x+vp->Size.x,vp->Pos.y+vp->Size.y},IM_COL32(250,246,248,255));
+                auto* vp=ImGui::GetMainViewport();ImGui::GetBackgroundDrawList()->AddRectFilled(vp->Pos,{vp->Pos.x+vp->Size.x,vp->Pos.y+vp->Size.y},IM_COL32(host::tint::red,host::tint::green,host::tint::blue,255));
                 if(ui.draw(backend,backend_mutex,options))glfwSetWindowShouldClose(glfwGetCurrentContext(),GLFW_TRUE);
             });
         }
