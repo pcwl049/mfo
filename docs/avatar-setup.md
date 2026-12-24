@@ -17,7 +17,9 @@
 
 1. **Expression Parameters** 里加 `Intensity`，名字与地址最后一段完全一致（区分大小写）。
 2. **类型按发出的值选**：
-   - 本地 `state`（插件页滑块）发 Float，范围 0–1 → 参数用 **Float**。
+   - 滑块（`"control": "slider"`，可省略）发送 0–1 的 Float → 参数用 **Float**。
+   - 开关（`"control": "toggle"`）发送 Bool → 参数用 **Bool**。
+   - 单选（`"control": "select"`）发送选项配置的整数 → 参数用 **Int**。Animator 过渡使用选项的 `value`，例如 [清单示例](manifest.md#本地控件示例)中的 `2` 和 `5`。
    - `osc:` 输入原样转发外部值的类型（Bool / Int / Float），头像参数类型要对上，否则 VRChat 直接丢弃。
 3. 需要别人看到效果就勾 **Synced**；只自己本地用可以不勾，省同步预算。
 4. FX（或其他）Animator Controller 的 Parameters 里加同名同类型参数，再用它驱动 Blend Tree、过渡条件或 Motion Time。
@@ -60,7 +62,7 @@
 
 | 现象 | 先查 |
 | --- | --- |
-| 滑块动了，头像没反应 | 参数名大小写、类型是否为 Float、Animator 里有没有同名参数 |
+| 操作普通 OSC 控件后头像没反应 | 参数名大小写、类型是否与控件匹配、Animator 里有没有同名同类型参数 |
 | 别人看不到效果 | Expression Parameters 里是否勾了 Synced |
 | 面捕完全不动 | Face Tracking 是否 Enable、是否勾 Use All Tracking Keys、VRChat 的 OSC 是否开启 |
 | 某个面捕键不动 | Blendshapes Set 里这个 Tracking Key 有没有映射到 blendshape、Multiplier 是否为 0 |

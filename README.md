@@ -6,7 +6,7 @@
 
 Windows x64 的 VRChat OSC 宿主
 
-[![Version](https://img.shields.io/badge/version-0.1.6-2CB8EB?style=flat-square&labelColor=18222F)](https://github.com/pcwl049/mfo/releases/latest)
+[![Version](https://img.shields.io/badge/version-0.1.7-2CB8EB?style=flat-square&labelColor=18222F)](https://github.com/pcwl049/mfo/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-x64-4FA8D8?style=flat-square&labelColor=18222F)](#下载)
 
 <br />

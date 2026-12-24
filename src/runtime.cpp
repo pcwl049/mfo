@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -78,6 +79,132 @@ int bounded_integer(const Json& value, std::string_view name, int min, int max) 
                              std::to_string(min) + "," + std::to_string(max) + "]");
 }
 
+bool local_osc_control(const Route& route) {
+    return route.kind == RouteKind::osc && !route.state.starts_with("osc:");
+}
+
+ControlStatus control_value_status(const Route& route, const Value& value) {
+    switch (route.control) {
+    case ControlKind::toggle:
+        if (std::holds_alternative<bool>(value)) return ControlStatus::observed;
+        break;
+    case ControlKind::select:
+        if (const auto* number = std::get_if<std::int32_t>(&value))
+            return std::ranges::contains(route.options, *number, &ControlOption::value) ?
+                ControlStatus::observed : ControlStatus::invalid_value;
+        break;
+    case ControlKind::slider:
+        if (const auto* number = std::get_if<float>(&value))
+            return *number >= 0.f && *number <= 1.f ? ControlStatus::observed : ControlStatus::invalid_value;
+        break;
+    }
+    return ControlStatus::type_mismatch;
+}
+
+bool valid_control_value(const Route& route, const Value& value) {
+    return control_value_status(route, value) == ControlStatus::observed;
+}
+
+const Route* find_control(const Module& module, std::string_view state) {
+    const auto it = std::ranges::find_if(module.routes, [&](const Route& route) {
+        return route.state == state && local_osc_control(route);
+    });
+    return it == module.routes.end() ? nullptr : &*it;
+}
+
+void parse_control(Route& route, const Json& item) {
+    route.explicit_control = item.contains("control") || item.contains("visible_when");
+    if (item.contains("control")) {
+        const auto kind = text_field(item, "control");
+        if (kind == "toggle") route.control = ControlKind::toggle;
+        else if (kind == "select") route.control = ControlKind::select;
+        else if (kind != "slider") throw std::runtime_error("Unknown OSC control: " + kind);
+    }
+    if (route.control != ControlKind::select) {
+        if (item.contains("options")) throw std::runtime_error("Only select controls support options");
+        return;
+    }
+
+    const auto& options = item.at("options");
+    if (!options.is_array() || options.empty())
+        throw std::runtime_error("Select options must be a nonempty array");
+    std::set<std::string> labels;
+    std::set<std::int32_t> values;
+    for (const auto& option : options) {
+        fields(option, {"label", "value"});
+        auto label = text_field(option, "label");
+        const auto value = static_cast<std::int32_t>(bounded_integer(option.at("value"), "Option value",
+            std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::max()));
+        if (!labels.insert(label).second || !values.insert(value).second)
+            throw std::runtime_error("Select option labels and values must be unique");
+        route.options.push_back({std::move(label), value});
+    }
+}
+
+void parse_control_conditions(Module& module, const Json& routes) {
+    std::map<std::string_view, const Route*> controls;
+    std::set<std::string_view> face_states;
+    for (const auto& route : module.routes) {
+        if (local_osc_control(route)) controls.try_emplace(route.state, &route);
+        else if (route.kind == RouteKind::face) face_states.insert(route.state);
+    }
+
+    std::map<std::string_view, std::vector<std::string_view>> dependents;
+    std::map<std::string_view, std::size_t> incoming;
+    for (std::size_t i = 0; i < module.routes.size(); ++i) {
+        const auto& item = routes[i];
+        if (!item.contains("visible_when")) continue;
+        auto& route = module.routes[i];
+        const auto& condition = item.at("visible_when");
+        fields(condition, {"state", "equals"});
+        auto state = text_field(condition, "state");
+        const auto dependency = controls.find(state);
+        if (dependency == controls.end() || state == route.state)
+            throw std::runtime_error("visible_when must reference another local OSC control: " + state);
+        const auto* source = dependency->second;
+
+        const auto& equals = condition.at("equals");
+        Value expected;
+        if (source->control == ControlKind::toggle && equals.is_boolean()) {
+            expected = equals.get<bool>();
+        } else if (source->control == ControlKind::select && equals.is_number_integer()) {
+            expected = static_cast<std::int32_t>(bounded_integer(equals, "visible_when equals",
+                std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::max()));
+        } else if (source->control == ControlKind::slider && equals.is_number() && equals >= 0 && equals <= 1) {
+            expected = equals.get<float>();
+        } else {
+            throw std::runtime_error("visible_when equals does not match control: " + state);
+        }
+        if (!valid_control_value(*source, expected))
+            throw std::runtime_error("visible_when equals is not a declared option: " + state);
+        route.visible_when = ControlCondition{std::move(state), expected};
+        dependents[source->state].push_back(route.state);
+        incoming.try_emplace(source->state, 0);
+        ++incoming[route.state];
+    }
+
+    for (const auto& route : module.routes) {
+        if (!local_osc_control(route)) continue;
+        if (route.explicit_control && face_states.contains(route.state))
+            throw std::runtime_error("Explicit OSC control shares state with a face route: " + route.state);
+        const auto& first = *controls.at(route.state);
+        if (&first == &route) continue;
+        if (first.control != route.control || first.options != route.options ||
+            first.visible_when != route.visible_when)
+            throw std::runtime_error("Conflicting OSC controls share state: " + route.state);
+    }
+
+    std::vector<std::string_view> ready;
+    for (const auto& [state, count] : incoming)
+        if (!count) ready.push_back(state);
+    for (std::size_t i = 0; i < ready.size(); ++i)
+        if (const auto it = dependents.find(ready[i]); it != dependents.end())
+            for (const auto state : it->second)
+                if (--incoming.at(state) == 0) ready.push_back(state);
+    if (ready.size() != incoming.size())
+        throw std::runtime_error("visible_when contains a cycle");
+}
+
 FaceInput parse_face_input(const Json& json) {
     fields(json, {"listen_port", "channels", "priority", "timeout_ms"});
     FaceInput input;
@@ -140,7 +267,8 @@ Module parse_manifest(const fs::path& path) {
         const bool face = item.contains("face");
         if (face == item.contains("osc")) throw std::runtime_error("A route needs one OSC address or face key");
         Route route{face ? RouteKind::face : RouteKind::osc, text_field(item, "state"),
-                    text_field(item, face ? "face" : "osc"), 0, {}, {}, false};
+                    text_field(item, face ? "face" : "osc"), 0, {}, {}, false,
+                    ControlKind::slider, {}, {}, false};
         if (item.contains("label")) route.label = text_field(item, "label");
         if (face) {
             fields(item, {"state", "face", "priority", "initial", "label", "toggle"});
@@ -160,7 +288,12 @@ Module parse_manifest(const fs::path& path) {
             if (item.contains("priority"))
                 route.priority = bounded_integer(item.at("priority"), "priority", -100000, 100000);
         } else {
-            fields(item, {"state", "osc", "label"});
+            if (local_osc_control(route)) {
+                fields(item, {"state", "osc", "label", "control", "options", "visible_when"});
+                parse_control(route, item);
+            } else {
+                fields(item, {"state", "osc", "label"});
+            }
             const auto& addr = route.target;
             if (addr.front() != '/' || addr.find_first_of(" #*,?[]{}") != std::string::npos ||
                 addr.find("//") != std::string::npos || addr == face_address ||
@@ -169,6 +302,7 @@ Module parse_manifest(const fs::path& path) {
         }
         mod.routes.push_back(std::move(route));
     }
+    parse_control_conditions(mod, routes);
     if (mod.face_input && !face_keys.empty())
         throw std::runtime_error("face_input cannot be combined with face routes");
     if (mod.face_refresh_hz && face_keys.empty() && !mod.face_input)
@@ -345,6 +479,8 @@ void Runtime::route(const Module& module, const Route& binding, const Value& val
     if (output_suspended()) return;
     if (binding.kind == RouteKind::osc) {
         if (binding.target == source_address) return;
+        if ((binding.explicit_control || typed_control_states_.contains(binding.state)) &&
+            !valid_control_value(binding, value)) return;
         if (!player_parameter(binding.target)) {
             outgoing_.push_back({{module.id}, encode(binding.target, value), {}, {}});
             return;
@@ -466,11 +602,25 @@ void Runtime::replay(const Module& module) {
     }
 }
 
+bool Runtime::has_explicit_control(std::string_view state) const {
+    return std::ranges::any_of(modules_, [&](const Module& module) {
+        return module.enabled && applies_to_avatar(module) &&
+               std::ranges::any_of(module.routes, [&](const Route& route) {
+                   return route.explicit_control && route.state == state;
+               });
+    });
+}
+
 void Runtime::update(std::string_view key, Value value, std::string_view source_address) {
     const std::string name(key);
     auto it = state_.find(name);
     const bool unchanged = it != state_.end() && it->second == value;
     if (unchanged && !source_address.empty()) return; // Repeated OSC stream sample.
+    if (source_address.empty()) {
+        // Preserve the type restriction for replay of a shared local state.
+        if (has_explicit_control(key)) typed_control_states_.insert(name);
+        else typed_control_states_.erase(name);
+    }
     if (!unchanged) it = state_.insert_or_assign(name, std::move(value)).first;
     for (const auto& module : modules_) {
         if (!module.enabled || !applies_to_avatar(module)) continue;
@@ -489,6 +639,44 @@ bool Runtime::publish(std::string_view key, Value value) {
     return true;
 }
 
+ControlState Runtime::control_state(const Route& route) const {
+    if (!local_osc_control(route)) return {};
+    const auto make_state = [&](const Value& value, ControlStatus status) -> ControlState {
+        const auto validity = control_value_status(route, value);
+        if (validity == ControlStatus::observed) return {value, status};
+        if (status == ControlStatus::observed) return {{}, validity};
+        return {};
+    };
+    if (!player_parameter(route.target)) {
+        const auto it = state_.find(route.state);
+        return it == state_.end() ? ControlState{} : make_state(it->second, ControlStatus::local);
+    }
+
+    const auto pending = std::ranges::find(outgoing_ | std::views::reverse, route.target, &Outgoing::parameter);
+    if (pending != outgoing_.rend()) return make_state(pending->desired, ControlStatus::queued);
+    if (const auto it = parameters_.find(route.target); it != parameters_.end()) {
+        const auto& parameter = it->second;
+        if (parameter.sent && !parameter.observed_since_send) return make_state(*parameter.sent, ControlStatus::sent);
+        if (parameter.observed) return make_state(*parameter.observed, ControlStatus::observed);
+    }
+    return {};
+}
+
+std::optional<Value> Runtime::control_value(const Route& route) const {
+    return control_state(route).value;
+}
+
+bool Runtime::control_visible(const Module& module, const Route& route) const {
+    const auto* current = &route;
+    for (std::size_t depth = 0; current->visible_when; ++depth) {
+        if (depth >= module.routes.size()) return false;
+        const auto& condition = *current->visible_when;
+        current = find_control(module, condition.state);
+        if (!current || control_value(*current) != condition.equals) return false;
+    }
+    return true;
+}
+
 void Runtime::set_output_suspended(bool suspended) {
     if (suspended && !output_suspended_) clear_avatar();
     output_suspended_ = suspended;
@@ -502,6 +690,7 @@ void Runtime::set_user_paused(bool paused) {
     outgoing_.clear();
     clear_face();
     sent_face_.clear();
+    typed_control_states_.clear();
     std::erase_if(state_, [](const auto& entry) {
         return entry.first != "osc:/avatar/change" &&
                entry.first != "osc:/avatar/avatarfullfacetracking";
@@ -517,6 +706,7 @@ void Runtime::clear_avatar() {
     sent_face_.clear();
     avatar_face_capable_ = false;
     state_.clear();
+    typed_control_states_.clear();
     parameters_.clear();
     outgoing_.clear();
 }

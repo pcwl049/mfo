@@ -37,7 +37,7 @@ constexpr ImU32 border_hi   = IM_COL32(94, 133, 130, 255);
 constexpr ImU32 card        = IM_COL32(239, 244, 242, 255);
 constexpr ImU32 card_hover  = IM_COL32(227, 238, 235, 255);
 constexpr ImU32 panel       = IM_COL32(225, 234, 231, 255);
-constexpr ImU32 bar         = IM_COL32(251, 252, 250, 255);
+constexpr ImU32 bar         = IM_COL32(25, 56, 61, 255);
 constexpr ImU32 soft        = IM_COL32(222, 232, 229, 255);
 constexpr ImU32 sel         = IM_COL32(200, 223, 217, 255);
 constexpr ImU32 rail        = IM_COL32(110, 132, 131, 255);
@@ -49,8 +49,6 @@ constexpr ImU32 glass_text = IM_COL32(239,248,255,255);
 constexpr ImU32 glass_secondary = IM_COL32(193, 220, 223, 255);
 constexpr ImU32 glass_accent = IM_COL32(153, 232, 243, 255);
 constexpr ImU32 glass_error = IM_COL32(255, 182, 173, 255);
-// Text-bearing surfaces have a near-solid neutral topcoat on both compositor paths.
-ImU32 material_ink(ImU32, ImU32 fallback = fg) { return fallback; }
 constexpr ImU32 shell_rule = IM_COL32(74, 109, 111, 255);
 constexpr ImU32 shell_hover = IM_COL32(47, 83, 86, 255);
 
@@ -203,15 +201,12 @@ const char* type_name(const Value& v) {
 S label(const Module& m) {
     return m.name.empty() ? m.id : m.name;
 }
-S keylabel(const Module& mod, const S& k) {
-    for (const auto& r : mod.routes) {
-        if (r.state == k) {
-            if (!r.label.empty()) return r.label;
-            SV t = r.target;
-            if (t.starts_with("/avatar/parameters/")) return S(t.substr(19));
-            if (!t.empty()) return S(t);
-        }
-    }
+S keylabel(const Route& r) {
+    if (!r.label.empty()) return r.label;
+    const SV t = r.target;
+    if (t.starts_with("/avatar/parameters/")) return S(t.substr(19));
+    if (!t.empty()) return S(t);
+    const auto& k = r.state;
     auto cut = k.find_last_of("./:");
     SV tail = (cut != S::npos && cut + 1 < k.size()) ? SV(k).substr(cut + 1) : SV(k);
     S out(tail);
@@ -332,13 +327,15 @@ struct Frame {
     std::vector<ModuleIssue> issues;
     std::map<S, Value> states;
     std::map<S, std::optional<Value>> params;
+    // Visible local OSC controls in the selected module, including unknown values.
+    std::map<size_t, ControlState> controls;
     std::set<S> applies;
     S avatar, query, catalog, udp, receiver_error, receiver;
     bool suspended{}, user_pause{}, transport_pause{}, querying{}, connected{};
     int listen{}, target{}, http{}, remote{};
     uint64_t sent{}, received{}, revision{};
 
-    static Frame read(Backend& b, std::mutex& mutex) {
+    static Frame read(Backend& b, std::mutex& mutex, SV detail_id) {
         std::lock_guard lock(mutex);
         Frame f;
         f.modules = b.runtime.modules();
@@ -372,9 +369,12 @@ struct Frame {
             if (k.starts_with("osc:/avatar/parameters/")) add(k.substr(4), false);
         for (const auto& mod : f.modules) {
             if (b.runtime.applies_to_avatar(mod)) f.applies.insert(mod.id);
-            for (const auto& r : mod.routes) {
+            for (size_t i = 0; i < mod.routes.size(); ++i) {
+                const auto& r = mod.routes[i];
                 if (r.kind == RouteKind::osc) add(r.target, false);
                 if (r.state.starts_with("osc:")) add(r.state.substr(4), false);
+                else if (mod.id == detail_id && r.kind == RouteKind::osc && b.runtime.control_visible(mod, r))
+                    f.controls.emplace(i, b.runtime.control_state(r));
             }
         }
         return f;
@@ -557,34 +557,53 @@ void search(const char* id, const char* hint, S& s, float w, TooltipState& tips)
     G::PushID(id);
     auto p = pos();
     auto* d = G::GetWindowDrawList();
-    rect(p, w, 34, bar, 8, border);
-    place(at(p, 30, 1));
-    G::SetNextItemWidth(px(std::max(8.f, w - 58)));
+    rect(p, w, 34, bar, 8, shell_rule);
+    const auto input_pos = at(p, 30, 1);
+    const float input_width = px(std::max(8.f, w - 58));
+    place(input_pos);
+    G::SetNextItemWidth(input_width);
     Font ft(14);
     const float vpad = std::max(0.f, (px(32) - G::GetTextLineHeight()) * 0.5f);
     G::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(px(1), std::floor(vpad)));
     for (auto c : {ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive})
         G::PushStyleColor(c, transparent);
-    G::PushStyleColor(ImGuiCol_Text, material_ink(bar));
-    G::PushStyleColor(ImGuiCol_TextDisabled, material_ink(bar, faint));
+    G::PushStyleColor(ImGuiCol_Text, glass_text);
+    G::PushStyleColor(ImGuiCol_TextDisabled, glass_secondary);
+    G::PushStyleColor(ImGuiCol_TextSelectedBg, IM_COL32(45, 106, 116, 255));
+    G::PushStyleColor(ImGuiCol_InputTextCursor, glass_accent);
     G::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
+    auto& ctx = *G::GetCurrentContext();
+    const ImGuiID input_id = G::GetID("##input");
+    const ImRect bounds(p, at(p, w, 34));
+    const ImRect input_bounds(input_pos, {input_pos.x + input_width, input_pos.y + G::GetFrameHeight()});
+    const ImRect clear_bounds(at(p, w - 28, 2), at(p, w - 2, 32));
+    const bool padding_hovered = !input_bounds.Contains(ctx.IO.MousePos) &&
+        (s.empty() || !clear_bounds.Contains(ctx.IO.MousePos)) &&
+        G::ItemHoverable(bounds, input_id, ctx.CurrentItemFlags);
+    const bool padding_clicked = padding_hovered &&
+        G::IsMouseClicked(ImGuiMouseButton_Left, ImGuiInputFlags_None, input_id);
+    const ImGuiID previous_reactivate = ctx.InputTextReactivateId;
+    // Focus in this frame without forwarding a padding click as a caret click.
+    if (padding_clicked) ctx.InputTextReactivateId = input_id;
     G::InputTextWithHint("##input", hint, s.data(), s.capacity() + 1,
                          ImGuiInputTextFlags_CallbackResize, resize_input, &s);
+    ctx.InputTextReactivateId = previous_reactivate;
     const bool focus = G::IsItemActive();
-    const bool hovered = G::IsItemHovered();
-    G::PopStyleColor(5);
+    if (padding_clicked && focus) ctx.InputTextState.SelectedAllMouseLock = true;
+    const bool hovered = padding_hovered || G::IsItemHovered();
+    G::PopStyleColor(7);
     G::PopStyleVar(2);
 
     const float h = unit(spring("##input", 1, focus ? 1.f : hovered ? 0.35f : 0.f, 340, 26));
-    const ImU32 mag_col = material_ink(bar, blend(mute, accent_soft, focus ? 1.f : h * 0.6f));
+    const ImU32 mag_col = blend(glass_secondary, glass_accent, focus ? 1.f : h * 0.6f);
     d->AddCircle(at(p, 14, 16), 4.8f * dpi(), color(mag_col), 20, 1.45f * dpi());
     line(at(p, 17.5f, 19.5f), at(p, 21.5f, 23.5f), mag_col, 1.45f);
     if (h > 0.01f) {
         if (focus) {
-            d->AddRect(at(p, -1.5f, -1.5f), at(p, w + 1.5f, 35.5f), with_alpha(accent, h * 0.22f),
+            d->AddRect(at(p, -1.5f, -1.5f), at(p, w + 1.5f, 35.5f), with_alpha(glass_accent, h * 0.22f),
                        px(9.5f), 0, 2.f * dpi());
         }
-        d->AddRect(p, at(p, w, 34), blend(border, accent, h), px(8), 0, std::max(1.f, dpi()));
+        d->AddRect(p, at(p, w, 34), blend(shell_rule, glass_accent, h), px(8), 0, std::max(1.f, dpi()));
     }
     const float clear_vis = unit(spring("##clear_vis", 0, s.empty() ? 0.f : 1.f, 380, 26));
     if (!s.empty()) {
@@ -592,7 +611,7 @@ void search(const char* id, const char* hint, S& s, float w, TooltipState& tips)
         const float ch = unit(spring("##clear", 1, hover() ? 1.f : 0.f, 360, 26));
         const float cs = 3.2f * (0.7f + 0.3f * clear_vis + 0.1f * ch);
         const ImVec2 cc = at(p, w - 15, 17);
-        const ImU32 cl = blend(mute, fg, ch);
+        const ImU32 cl = blend(glass_secondary, glass_text, ch);
         line({cc.x - px(cs), cc.y - px(cs)}, {cc.x + px(cs), cc.y + px(cs)}, cl, 1.45f);
         line({cc.x + px(cs), cc.y - px(cs)}, {cc.x - px(cs), cc.y + px(cs)}, cl, 1.45f);
         tips.offer("清空搜索");
@@ -609,6 +628,16 @@ struct HostUi::Impl {
     std::map<S, bool> drawers;
     std::map<S, Value> prior;
     std::map<S, double> changed;
+    struct {
+        ImGuiID id{};
+        ImRect bounds, anchor, clip;
+        std::vector<std::pair<ImVec2, S>> labels;
+        float opacity{}, from{};
+        double started{};
+        int frame{};
+        bool open{}, instant{}, drawn{}, exit_visible{};
+    } select_motion;
+    static constexpr ImU32 select_popup_bg = IM_COL32(24, 52, 57, 255);
     TooltipState tips;
     UpdateUi updates;
     double entered = -10, toast_time = -10, discover_time = -10, reload_time = -10, last_rx = -1000, rate_time = -1;
@@ -643,14 +672,15 @@ struct HostUi::Impl {
             b.runtime.set_enabled(x.id, !x.enabled);
         });
     }
-    void publish(Backend& b, std::mutex& m, const Frame& f, const Module& mod, const S& k, float v) {
-        if (!std::isfinite(v)) return;
-        command(m, [&] {
+    bool publish(Backend& b, std::mutex& m, const Frame& f, const Module& mod, size_t index, Value v) {
+        if (const auto* slider = std::get_if<float>(&v); slider && !std::isfinite(*slider)) return false;
+        return command(m, [&] {
             auto& x = live(b, f, mod);
-            if (!x.enabled || !b.runtime.applies_to_avatar(x) || k.starts_with("osc:") ||
-                !std::ranges::any_of(x.routes, [&](const Route& r) { return r.state == k; }))
+            const auto& r = x.routes.at(index);
+            if (!x.enabled || f.avatar != b.avatar || !b.runtime.applies_to_avatar(x) || r.state.starts_with("osc:") ||
+                (r.kind == RouteKind::osc && !b.runtime.control_visible(x, r)))
                 throw std::runtime_error("此控件当前不可写。");
-            if (!b.runtime.publish(k, std::clamp(v, 0.f, 1.f)))
+            if (!b.runtime.publish(r.state, std::move(v)))
                 throw std::runtime_error("输出已暂停。");
         });
     }
@@ -686,8 +716,25 @@ struct HostUi::Impl {
         if (!chosen) return;
         try {
             auto res = host::install_manifest(*chosen, o.modules, o.config);
-            command(m, [&] { b.runtime.reload(); reload_time = G::GetTime(); });
+            if (!command(m, [&] {
+                res.path = std::filesystem::absolute(res.path).lexically_normal();
+                b.runtime.reload();
+                reload_time = G::GetTime();
+                const auto& issues = b.runtime.issues();
+                if (auto issue = std::ranges::find(issues, res.path, &ModuleIssue::path); issue != issues.end())
+                    throw std::runtime_error(issue->message);
+                const auto& modules = b.runtime.modules();
+                const auto loaded = std::ranges::find(modules, res.id, &Module::id);
+                if (loaded == modules.end() || loaded->path != res.path)
+                    throw std::runtime_error("请重新扫描，或在连接与调试中查看原因。");
+            })) {
+                error = "清单已保存，但插件未加载。" + error;
+                return;
+            }
+            if (!has(res.name, module_filter) && !has(res.id, module_filter)) module_filter.clear();
             selected = res.id;
+            // The overview is already rendering; detail reads a fresh snapshot next frame.
+            page = Page::module;
             note("已导入插件：" + res.name);
         } catch (const std::exception& ex) { error = ex.what(); }
     }
@@ -948,62 +995,209 @@ struct HostUi::Impl {
         }
     }
 
-    void knob(Backend& b, std::mutex& m, const Frame& f, const Module& mod, const S& k, ImVec2 p, float w) {
-        auto it = f.states.find(k);
-        const auto route = std::ranges::find(mod.routes, k, &Route::state);
-        float v = route != mod.routes.end() ? route->initial.value_or(0.f) : 0.f;
-        if (it != f.states.end()) {
-            if (auto a = std::get_if<float>(&it->second)) v = *a;
-            else if (auto a = std::get_if<int32_t>(&it->second)) v = float(*a);
-            else if (auto a = std::get_if<bool>(&it->second)) v = *a ? 1.f : 0.f;
+    void knob(Backend& b, std::mutex& m, const Frame& f, const Module& mod, size_t index, ImVec2 p, float w) {
+        const auto& route = mod.routes[index];
+        const bool face = route.kind == RouteKind::face;
+        const auto it = f.states.find(route.state);
+        const auto* value = it == f.states.end() ? nullptr : &it->second;
+        SV unavailable, delivery;
+        if (!face) {
+            const auto& state = f.controls.at(index);
+            value = state.value ? &*state.value : nullptr;
+            if (state.status == ControlStatus::queued) delivery = "待发送";
+            else if (state.status == ControlStatus::sent) delivery = "已发送";
+            if (state.status == ControlStatus::type_mismatch) unavailable = "类型不匹配";
+            else if (state.status == ControlStatus::invalid_value)
+                unavailable = route.control == ControlKind::select ? "未知选项" : "值超出范围";
+            else unavailable = route.target.starts_with("/avatar/parameters/") ? "等待回报" : "未设置";
         }
-        if (!std::isfinite(v)) v = 0.f;
-        v = unit(v);
-        G::PushID(k.c_str());
+        bool known = face || value;
+        G::PushID(static_cast<int>(index));
         G::BeginDisabled(!mod.enabled || f.suspended || !f.applies.contains(mod.id));
 
         constexpr float row_cy = 34.f; // exact center line of label, track, and thumb
         const float lw = std::min(126.f, w * 0.28f);
         const float sw = std::max(16.f, w - lw);
-        text_mid(at(p, 0, row_cy - 16.f), 32.f, 0.f, keylabel(mod, k), 15, glass_text, lw - 10.f);
+        text_mid(at(p, 0, row_cy - 16.f), 32.f, 0.f, keylabel(route), 15, glass_text, lw - 10.f);
+        if (value && !delivery.empty())
+            text_mid(at(p, 0, row_cy + 9.f), 18.f, 0.f, delivery, 12, glass_secondary, lw - 10.f);
 
-        if (route != mod.routes.end() && route->toggle) {
+        float v = route.initial.value_or(0.f);
+        if (value) {
+            if (const auto* a = std::get_if<float>(value)) v = *a;
+            else if (const auto* a = std::get_if<int32_t>(value)) v = float(*a);
+            else if (const auto* a = std::get_if<bool>(value)) v = *a ? 1.f : 0.f;
+        }
+        v = std::isfinite(v) ? unit(v) : 0.f;
+
+        if (route.toggle || route.control == ControlKind::toggle) {
             const bool on = v >= 0.5f;
-            if (toggle("##face-toggle", on, at(p, lw + 8.f, row_cy - 13.f)))
-                publish(b, m, f, mod, k, on ? 0.f : 1.f);
-            text_mid(at(p, lw + 56.f, row_cy - 16.f), 32.f, 0.f, on ? "开启" : "关闭", 14, glass_secondary);
+            if (toggle("##toggle", on, at(p, lw + 8.f, row_cy - 13.f)))
+                publish(b, m, f, mod, index, face ? Value(on ? 0.f : 1.f) : Value(!on));
+            text_mid(at(p, lw + 56.f, row_cy - 16.f), 32.f, 0.f,
+                     !known ? unavailable : on ? "开启" : "关闭", 14, glass_secondary, sw - 56.f);
             G::EndDisabled();
             G::PopID();
             return;
         }
 
-        const ImVec2 sp = at(p, lw, row_cy - 15.f);
+        if (route.control == ControlKind::select) {
+            GlassControls dark;
+            const auto* current = value ? std::get_if<int32_t>(value) : nullptr;
+            const auto selected = current ? std::ranges::find(route.options, *current, &ControlOption::value) : route.options.end();
+            const float combo_height = lu(G::GetFrameHeight());
+            place(at(p, lw, row_cy - combo_height * 0.5f));
+            G::SetNextItemWidth(px(sw));
+            constexpr ImU32 selected_bg = IM_COL32(43, 87, 92, 255);
+            constexpr ImU32 hovered_bg = IM_COL32(55, 104, 108, 255);
+            G::PushStyleColor(ImGuiCol_PopupBg, select_popup_bg);
+            G::PushStyleColor(ImGuiCol_Header, selected_bg);
+            G::PushStyleColor(ImGuiCol_HeaderActive, IM_COL32(62, 115, 118, 255));
+            G::PushStyleVar(ImGuiStyleVar_WindowPadding, wh(8, 10));
+            G::PushStyleVar(ImGuiStyleVar_ItemSpacing, wh(8, 10));
+            const auto id = G::GetID("##select");
+            const auto& context = *G::GetCurrentContext();
+            const int frame = G::GetFrameCount();
+            const bool reduced = mokufu::reduced_motion();
+            const float dt = G::GetIO().DeltaTime;
+            auto& motion = select_motion;
+            const bool open = G::BeginCombo("##select", nullptr, ImGuiComboFlags_NoArrowButton);
+            if (open && (motion.id != id || motion.frame < frame - 1)) {
+                motion = {};
+                motion.id = id;
+            }
+            if (motion.id == id) {
+                if (!open && motion.frame < frame - 1) {
+                    motion = {};
+                } else {
+                    if (motion.open != open) {
+                        motion.open = open;
+                        motion.from = motion.opacity;
+                        motion.started = G::GetTime();
+                        if (open) motion.instant = context.NavActivateId == id;
+                        else if (G::IsKeyPressed(ImGuiKey_Escape, false) || G::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
+                            motion.instant = true;
+                    }
+                    motion.frame = frame;
+                    const float target = open ? 1.f : 0.f;
+                    motion.opacity = reduced || motion.instant ? target :
+                        ImLerp(motion.from, target, phase(motion.started, open ? .18f : .15f));
+                }
+            }
+            if (open) {
+                auto* popup = G::GetCurrentWindow();
+                const bool can_hover = G::GetIO().MouseSource != ImGuiMouseSource_TouchScreen;
+                if (!popup->Hidden) motion.labels.clear();
+                G::PushID(static_cast<int>(id)); // The native combo window is shared by controls at this depth.
+                for (const auto& option : route.options) {
+                    const bool is_selected = current && option.value == *current;
+                    G::PushID(option.value);
+                    const S caption = option.label + "###option";
+                    const auto option_id = G::GetID(caption.c_str());
+                    const bool hovered = can_hover && context.HoveredIdPreviousFrame == option_id;
+                    const float highlight = mokufu::anim().tween(mokufu::channel_key(option_id, 0), hovered,
+                                                                dt, .09f, mokufu::ease::out_cubic);
+                    const ImU32 idle = is_selected ? selected_bg : IM_COL32(55, 104, 108, 0);
+                    G::PushStyleColor(ImGuiCol_HeaderHovered, !can_hover ? idle : reduced ? hovered_bg : blend(idle, hovered_bg, highlight));
+                    const auto label_pos = G::GetCursorScreenPos();
+                    if (G::Selectable(caption.c_str(), is_selected,
+                                      can_hover && highlight > .01f ? ImGuiSelectableFlags_Highlight : ImGuiSelectableFlags_None)) {
+                        if (context.NavActivateId == option_id) motion.instant = true;
+                        publish(b, m, f, mod, index, option.value);
+                    }
+                    G::PopStyleColor();
+                    if (!popup->Hidden && G::IsItemVisible())
+                        motion.labels.emplace_back(label_pos, caption.substr(0, caption.find("##")));
+                    if (is_selected) G::SetItemDefaultFocus();
+                    G::PopID();
+                }
+                G::PopID();
+                G::EndCombo();
+                if (!popup->Hidden) {
+                    motion.bounds = popup->Rect();
+                    motion.clip = popup->InnerClipRect;
+                    motion.drawn = true;
+                    // Fade decorations and contents together, including the frame BeginCombo first opens.
+                    if (motion.opacity < 1.f) {
+                        for (auto& vertex : popup->DrawList->VtxBuffer) {
+                            const auto alpha = vertex.col >> IM_COL32_A_SHIFT;
+                            vertex.col = (vertex.col & ~IM_COL32_A_MASK) |
+                                (static_cast<ImU32>(std::lround(alpha * motion.opacity)) << IM_COL32_A_SHIFT);
+                        }
+                    }
+                }
+            }
+            const ImRect anchor(G::GetItemRectMin(), G::GetItemRectMax());
+            if (motion.id == id && open) motion.anchor = anchor;
+            if (motion.id == id)
+                motion.exit_visible = !open && G::IsItemVisible() &&
+                    anchor.Min.x == motion.anchor.Min.x && anchor.Min.y == motion.anchor.Min.y &&
+                    anchor.Max.x == motion.anchor.Max.x && anchor.Max.y == motion.anchor.Max.y;
+            if (G::IsItemVisible()) {
+                auto* draw = G::GetWindowDrawList();
+                const auto style = G::GetStyle().FramePadding;
+                const float arrow_area = std::min(anchor.GetHeight(), anchor.GetWidth());
+                const ImVec2 center(anchor.Max.x - arrow_area * .5f, anchor.GetCenter().y);
+                const float amount = motion.id == id ? motion.opacity : 0.f;
+                const float angle = amount * 3.14159265f;
+                const float co = std::cos(angle), si = std::sin(angle);
+                const float scale = dpi();
+                const auto point = [&](float x, float y) {
+                    return ImVec2(center.x + scale * (x * co - y * si), center.y + scale * (x * si + y * co));
+                };
+                const ImVec2 arrow[] = {point(-4.f, -2.f), point(0.f, 2.f), point(4.f, -2.f)};
+                draw->AddPolyline(arrow, 3, color(glass_text), 0, 1.5f * scale);
+                draw->PushClipRect(anchor.Min, ImVec2(anchor.Max.x - arrow_area, anchor.Max.y), true);
+                const auto preview = selected != route.options.end() ? selected->label.c_str() :
+                    (known ? "未知选项" : unavailable.data());
+                draw->AddText(ImVec2(anchor.Min.x + style.x, anchor.Min.y + style.y), color(glass_text),
+                              preview);
+                draw->PopClipRect();
+
+            }
+            G::PopStyleVar(2);
+            G::PopStyleColor(3);
+            G::EndDisabled();
+            G::PopID();
+            return;
+        }
+
+        // The row-local hit area covers the outer glow and the value bubble.
+        const ImVec2 sp = at(p, lw - 5.f, -3.f);
+        const float item_width = px(sw) + 2.f * px(5.f);
+        constexpr float grab_padding = 2.f; // SliderBehavior padding in screen pixels.
+        const float grab_width = std::min(2.f * (px(13.f) - grab_padding), item_width - 2.f * grab_padding - 1.f);
         place(sp);
-        G::SetNextItemWidth(px(sw));
-        G::PushStyleVar(ImGuiStyleVar_FramePadding, wh(0, std::max(0.f, (30.f - lu(G::GetTextLineHeight())) * 0.5f)));
+        G::SetNextItemWidth(item_width);
+        G::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.f, std::max(0.f, (px(51.f) - G::GetTextLineHeight()) * 0.5f)));
+        G::PushStyleVar(ImGuiStyleVar_GrabMinSize, grab_width);
         for (auto c : {ImGuiCol_FrameBg, ImGuiCol_FrameBgActive, ImGuiCol_FrameBgHovered,
                        ImGuiCol_SliderGrab, ImGuiCol_SliderGrabActive, ImGuiCol_Border})
             G::PushStyleColor(c, transparent);
-        if (G::SliderFloat("##slider", &v, 0, 1, "", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput))
-            publish(b, m, f, mod, k, v);
-        const bool active = G::IsItemActive();
-        const bool hot = hover() || active;
+        // Use an out-of-range UI value so choosing zero also commits an unknown slider.
+        float input = known ? v : -1.f;
+        if (G::SliderFloat("##slider", &input, 0, 1, "", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput) &&
+            publish(b, m, f, mod, index, unit(input))) {
+            v = unit(input);
+            known = true;
+        }
+        const bool hot = G::IsItemHovered() || G::IsItemActive() || (G::GetIO().NavVisible && G::IsItemFocused());
+        const float inset = grab_padding + grab_width * 0.5f;
+        const float left = lu(G::GetItemRectMin().x + inset - p.x);
+        const float len = lu(G::GetItemRectSize().x - 2.f * inset);
         G::PopStyleColor(6);
-        G::PopStyleVar();
+        G::PopStyleVar(2);
 
-        const float lift = unit(spring("##slider", 1, hot ? 1.f : 0.f, 360, 22));
-        const float x = unit(spring("##slider", 2, v, 560, 42));
-        const float len = std::max(1.f, sw - 16.f);
-        const float left = lw + 8.f;
-        const float xp = left + len * x;
+        const float lift = unit(spring("##slider", 1, hot ? 1.f : 0.f, 360, 38));
+        const float xp = left + len * v;
         auto* d = G::GetWindowDrawList();
         rect(at(p, left, row_cy - 2.f), len, 4.f, rail, 2.f, 0);
-        if (x > 0.002f) {
+        if (v > 0.002f) {
             if (lift > 0.02f) {
-                d->AddRectFilled(at(p, left, row_cy - 3.5f), at(p, left + len * x, row_cy + 3.5f),
+                d->AddRectFilled(at(p, left, row_cy - 3.5f), at(p, xp, row_cy + 3.5f),
                                  with_alpha(accent, 0.16f * lift), px(3.5f));
             }
-            rect(at(p, left, row_cy - 2.f), len * x, 4.f, glass_accent, 2.f, 0);
+            rect(at(p, left, row_cy - 2.f), len * v, 4.f, glass_accent, 2.f, 0);
         }
         const ImVec2 thumb = at(p, xp, row_cy);
         if (lift > 0.02f) {
@@ -1013,9 +1207,10 @@ struct HostUi::Impl {
 
         char n[16];
         std::snprintf(n, sizeof n, "%d%%", int(std::lround(v * 100)));
-        const float bw = std::max(38.f, textw(n, 13) + 14.f);
+        const SV display = known ? SV(n) : unavailable;
+        const float bw = std::max(38.f, textw(display, 13) + 14.f);
         const float bx = std::clamp(xp - bw * 0.5f, lw, std::max(lw, w - bw));
-        const float pop = mokufu::reduced_motion() ? float(hot) : mokufu::ease::out_back(lift);
+        const float pop = mokufu::reduced_motion() ? float(hot) : lift;
         const ImVec2 bp = at(p, bx, 2.f - 3.5f * pop);
         if (pop > 0.01f) {
             const auto end = at(bp, bw, 22.f);
@@ -1028,9 +1223,25 @@ struct HostUi::Impl {
                                  {tri_c.x + px(4), tri_c.y - px(0.5f)},
                                  {tri_c.x, tri_c.y + px(3.5f)}, color(blend(card, soft, unit(pop))));
         }
-        text_center(bp, bw, 22.f, n, 13, pop > .01f ? fg : glass_secondary);
+        text_center(bp, bw, 22.f, display, 13, pop > .01f ? fg : glass_secondary);
         G::EndDisabled();
         G::PopID();
+    }
+
+    void draw_select_exit() {
+        const auto& motion = select_motion;
+        if (motion.frame != G::GetFrameCount() || !motion.exit_visible || !motion.drawn || motion.opacity <= .01f ||
+            G::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
+
+        // Replay only the visible labels from the popup's final scroll position.
+        auto* draw = G::GetForegroundDrawList(G::GetWindowViewport());
+        const float rounding = G::GetStyle().PopupRounding;
+        draw->AddRectFilled(motion.bounds.Min, motion.bounds.Max, with_alpha(select_popup_bg, motion.opacity), rounding);
+        draw->AddRect(motion.bounds.Min, motion.bounds.Max, with_alpha(shell_rule, motion.opacity), rounding);
+        draw->PushClipRect(motion.clip.Min, motion.clip.Max, true);
+        for (const auto& [position, caption] : motion.labels)
+            draw->AddText(position, with_alpha(glass_text, motion.opacity), caption.c_str());
+        draw->PopClipRect();
     }
 
     void drawer(Backend& b, std::mutex& m, const Frame& f, const Options& o, const Module& mod) {
@@ -1139,6 +1350,51 @@ struct HostUi::Impl {
         G::EndChild();
     }
 
+    void route_conflicts(const Frame& f, const Module& mod) {
+        if (!mod.enabled || !f.applies.contains(mod.id)) return;
+
+        using Controls = std::map<std::pair<SV, SV>, const Route*>;
+        std::map<SV, Controls> targets, states;
+        for (const auto& route : mod.routes) {
+            if (route.kind == RouteKind::osc) targets.try_emplace(route.target);
+            if (!route.state.starts_with("osc:")) states.try_emplace(route.state);
+        }
+        if (targets.empty() && states.empty()) return;
+
+        for (const auto& included : f.modules) {
+            if (!included.enabled || !f.applies.contains(included.id)) continue;
+            for (const auto& route : included.routes) {
+                const auto key = std::pair<SV, SV>{included.id, route.state};
+                if (route.kind == RouteKind::osc) {
+                    if (auto group = targets.find(route.target); group != targets.end())
+                        group->second.try_emplace(key, &route);
+                }
+                if (auto group = states.find(route.state); group != states.end())
+                    group->second.try_emplace(key, &route);
+            }
+        }
+
+        bool heading = false;
+        auto show = [&](const S& title, const Controls& controls) {
+            if (!heading) {
+                paragraph("路由冲突", IM_COL32(249,203,135,255), 15);
+                heading = true;
+            }
+            paragraph(title, glass_text, 14);
+            for (const auto& [key, route] : controls) {
+                const auto name = keylabel(*route);
+                paragraph(S(key.first) + " · " + S(key.second) + (name == key.second ? "" : "（" + name + "）"),
+                          glass_secondary, 13);
+            }
+            gap(6);
+        };
+        for (const auto& [target, controls] : targets)
+            if (controls.size() > 1) show("共同写入 " + S(target), controls);
+        for (const auto& [state, controls] : states)
+            if (controls.size() > 1) show("共享状态（联动） " + S(state), controls);
+        if (heading) gap(12);
+    }
+
     void detail(Backend& b, std::mutex& m, const Frame& f, const Options& o, const Module& mod) {
         G::PushID(mod.id.c_str());
         float w = width();
@@ -1175,30 +1431,38 @@ struct HostUi::Impl {
             if (!mod.description.empty()) paragraph(mod.description, glass_secondary, 14);
         }
         gap(20);
-        std::set<S> existing;
-        std::vector<S> keys;
-        for (auto& r : mod.routes) {
-            auto i = f.states.find(r.state);
-            bool numeric = i == f.states.end() || !std::holds_alternative<S>(i->second);
-            if (numeric && !r.state.starts_with("osc:") && existing.insert(r.state).second) keys.push_back(r.state);
+        std::set<SV> existing;
+        std::vector<size_t> controls;
+        for (size_t i = 0; i < mod.routes.size(); ++i) {
+            const auto& r = mod.routes[i];
+            if (r.state.starts_with("osc:")) continue;
+            if (r.kind == RouteKind::osc) {
+                if (!f.controls.contains(i)) continue;
+            } else if (auto state = f.states.find(r.state);
+                       state != f.states.end() && std::holds_alternative<S>(state->second)) {
+                continue;
+            }
+            if (existing.insert(r.state).second) controls.push_back(i);
         }
-        if (!keys.empty()) {
+        if (!controls.empty()) {
             {
                 Block a(entered, 1);
                 auto p = pos();
-                const float ht = 68.f + 56.f * keys.size();
+                const float ht = 68.f + 56.f * controls.size();
                 rect(p,w,ht,IM_COL32(29,63,68,255),10,shell_rule);
-                text_mid(at(p, 0, 14.f), 28.f, 22.f, "参数控制  " + std::to_string(keys.size()), 17,glass_text,w-44.f);
-                for (size_t i = 0; i < keys.size(); ++i)
-                    knob(b, m, f, mod, keys[i], at(p, 22.f, 50.f + 56.f * i), w - 44.f);
+                text_mid(at(p, 0, 14.f), 28.f, 22.f, "参数控制  " + std::to_string(controls.size()), 17,glass_text,w-44.f);
+                for (size_t i = 0; i < controls.size(); ++i)
+                    knob(b, m, f, mod, controls[i], at(p, 22.f, 50.f + 56.f * i), w - 44.f);
                 finish(p, ht);
             }
             gap(18);
         }
         {
             Block a(entered, 2);
+            route_conflicts(f, mod);
             drawer(b, m, f, o, mod);
         }
+        draw_select_exit();
         G::PopID();
     }
 
@@ -1515,7 +1779,7 @@ struct HostUi::Impl {
         if (first && !o.smoke) updates.check(true);
         updates.poll();
         tips.begin_frame();
-        Frame f = Frame::read(b, m);
+        Frame f = Frame::read(b, m, page == Page::module ? SV(selected) : SV{});
         if (first) port = o.query_port;
         update_rates(f);
         if (page == Page::module && std::ranges::find(f.modules, selected, &Module::id) == f.modules.end())

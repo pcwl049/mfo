@@ -11,6 +11,22 @@
 
 namespace host {
 enum class RouteKind { osc, face };
+enum class ControlKind { slider, toggle, select };
+enum class ControlStatus { unknown, local, queued, sent, observed, type_mismatch, invalid_value };
+struct ControlState {
+    std::optional<Value> value;
+    ControlStatus status = ControlStatus::unknown;
+};
+struct ControlOption {
+    std::string label;
+    std::int32_t value;
+    bool operator==(const ControlOption&) const = default;
+};
+struct ControlCondition {
+    std::string state;
+    Value equals;
+    bool operator==(const ControlCondition&) const = default;
+};
 struct Route {
     RouteKind kind;
     std::string state;
@@ -19,6 +35,10 @@ struct Route {
     std::optional<float> initial;
     std::string label;
     bool toggle = false;
+    ControlKind control = ControlKind::slider;
+    std::vector<ControlOption> options;
+    std::optional<ControlCondition> visible_when;
+    bool explicit_control = false;
     bool operator==(const Route&) const = default;
 };
 struct FaceInput {
@@ -65,6 +85,9 @@ public:
     const std::map<std::string, Value>& state() const noexcept { return state_; }
     void set_enabled(std::string_view id, bool enabled);
     bool publish(std::string_view key, Value value);
+    ControlState control_state(const Route& route) const;
+    std::optional<Value> control_value(const Route& route) const;
+    bool control_visible(const Module& module, const Route& route) const;
     void receive(const Message& message);
     void receive_face_frame(std::string_view id, const FaceFrame& frame,
                             std::chrono::steady_clock::time_point now);
@@ -95,11 +118,13 @@ private:
     void update(std::string_view key, Value value, std::string_view source_address);
     void route(const Module& module, const Route& binding, const Value& value,
                std::string_view source_address);
+    bool has_explicit_control(std::string_view state) const;
     std::filesystem::path directory_, config_file_;
     std::vector<ModuleIssue> issues_;
     bool needs_rescan_ = false;
     std::vector<Module> modules_;
     std::map<std::string, Value> state_;
+    std::set<std::string, std::less<>> typed_control_states_;
     struct Outgoing {
         std::vector<std::string> owners;
         Bytes packet;

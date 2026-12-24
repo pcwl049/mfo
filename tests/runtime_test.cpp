@@ -481,6 +481,109 @@ void face_input_leases() {
           "Re-enable must replay only the existing scalar route");
 }
 
+void ordinary_osc_controls() {
+    Fixture files;
+    files.add("controls.json", R"({"schema":1,"id":"controls","name":"Controls","enabled":true,"routes":[
+        {"state":"intensity","osc":"/avatar/parameters/Intensity"},
+        {"state":"coat","osc":"/avatar/parameters/Coat","control":"toggle"},
+        {"state":"color","osc":"/avatar/parameters/CoatColor","control":"select",
+         "options":[{"label":"Blue","value":2},{"label":"Red","value":5}],
+         "visible_when":{"state":"coat","equals":true}},
+        {"state":"local","osc":"/local","control":"toggle"}]})");
+    Runtime app;
+    app.load(files.modules, files.config);
+    check(app.modules().size() == 1 && app.issues().empty(), "Control manifest did not load");
+    const auto& module = app.modules().front();
+    const auto& intensity = module.routes.at(0);
+    const auto& coat = module.routes.at(1);
+    const auto& color = module.routes.at(2);
+    const auto& local = module.routes.at(3);
+    auto status = [&](const Route& route) { return app.control_state(route).status; };
+    auto expect_packet = [&](const Route& route, const Value& expected) {
+        const auto packets = drain(app);
+        check(packets.size() == 1, "Expected one control packet");
+        const auto message = decode(packets.front());
+        check(message && message->address == route.target && message->value == expected,
+              "Control packet had the wrong address, type or value");
+    };
+
+    check(status(coat) == ControlStatus::unknown && !app.control_value(coat) &&
+          !app.control_visible(module, color) && drain(app).empty(),
+          "Unknown coat state showed or sent a dependent control");
+    app.publish(intensity.state, 0.5f);
+    expect_packet(intensity, 0.5f);
+    app.publish(coat.state, true);
+    check(status(coat) == ControlStatus::queued && app.control_value(coat) == Value{true} &&
+          app.control_visible(module, color),
+          "Local toggle did not update the value and visibility immediately");
+    try { app.flush([](const Bytes&) { throw std::runtime_error("UDP unavailable"); }); }
+    catch (const std::runtime_error&) {}
+    check(status(coat) == ControlStatus::queued, "Failed send reported the queued value as sent");
+    expect_packet(coat, true);
+    check(status(coat) == ControlStatus::sent, "Successful send did not await feedback");
+    app.publish(color.state, std::int32_t{2});
+    expect_packet(color, std::int32_t{2});
+
+    app.receive({coat.target, false});
+    check(status(coat) == ControlStatus::observed && app.control_value(coat) == Value{false} &&
+          !app.control_visible(module, color) && drain(app).empty(),
+          "Coat feedback did not hide the dependent control without sending");
+    app.receive({color.target, std::int32_t{5}});
+    app.observe_parameter(coat.target, true);
+    check(app.control_visible(module, color) && app.control_value(color) == Value{std::int32_t{5}} &&
+          drain(app).empty(), "Passive observation did not restore the dependent control without sending");
+
+    app.receive({"/avatar/change", std::string("avtr_new")});
+    check(status(intensity) == ControlStatus::unknown && status(coat) == ControlStatus::unknown &&
+          status(color) == ControlStatus::unknown && !app.control_value(coat) &&
+          !app.control_visible(module, color) && drain(app).empty(),
+          "Avatar change kept an old control value or sent a replacement");
+    app.receive({coat.target, std::int32_t{1}});
+    app.receive({color.target, std::int32_t{100}});
+    app.receive({intensity.target, 2.f});
+    check(status(coat) == ControlStatus::type_mismatch && status(color) == ControlStatus::invalid_value &&
+          status(intensity) == ControlStatus::invalid_value && !app.control_value(coat) &&
+          !app.control_value(color) && !app.control_value(intensity) && !app.control_visible(module, color) &&
+          drain(app).empty(), "Invalid feedback populated unknown controls");
+    app.publish(coat.state, true);
+    check(app.control_visible(module, color), "A user action could not resolve unknown visibility");
+    expect_packet(coat, true);
+
+    app.publish(coat.state, false);
+    app.receive({coat.target, true});
+    check(status(coat) == ControlStatus::observed && app.control_value(coat) == Value{true} &&
+          drain(app).empty(), "Fresh feedback did not replace a queued write");
+    app.publish(local.state, true);
+    check(status(local) == ControlStatus::local && app.control_value(local) == Value{true},
+          "Non-avatar output did not report its local value");
+    app.publish(coat.state, false);
+    app.set_user_paused(true);
+    check(status(coat) == ControlStatus::observed && app.control_value(coat) == Value{true} &&
+          status(local) == ControlStatus::unknown, "Pause retained unsent values or lost the last observation");
+    app.receive({coat.target, false});
+    check(status(coat) == ControlStatus::observed && app.control_value(coat) == Value{false},
+          "Pause blocked incoming feedback");
+    app.set_user_paused(false);
+    check(drain(app).empty(), "Resume replayed a canceled write");
+}
+
+void shared_osc_control_state() {
+    Fixture files;
+    files.add("toggle.json", R"({"schema":1,"id":"toggle","name":"Toggle","enabled":true,"routes":[
+        {"state":"shared","osc":"/avatar/parameters/Coat","control":"toggle"}]})");
+    files.add("slider.json", R"({"schema":1,"id":"slider","name":"Slider","enabled":true,"routes":[
+        {"state":"shared","osc":"/avatar/parameters/Intensity"}]})");
+    Runtime app;
+    app.load(files.modules, files.config);
+    check(app.modules().size() == 2 && app.issues().empty(), "Shared state prevented valid plugins from loading");
+    app.publish("shared", true);
+    check(drain(app) == std::vector<Bytes>{encode("/avatar/parameters/Coat", true)},
+          "Shared state sent Bool to the legacy slider or lost the toggle output");
+    app.publish("shared", 0.5f);
+    check(drain(app) == std::vector<Bytes>{encode("/avatar/parameters/Intensity", 0.5f)},
+          "Shared state sent Float to the toggle or lost the legacy slider output");
+}
+
 void validation() {
     Fixture files;
     files.add("good.json", R"({"schema":1,"id":"a","name":"Good","enabled":true,"routes":[]})");
@@ -519,6 +622,42 @@ void validation() {
     }
     check(rejects(prefix + R"({"listen_port":9102,"channels":"all"},"routes":[{"state":"x","face":"JawOpen"}]})"),
           "Module mixed two face input kinds");
+
+    auto rejects_controls = [&](const std::string& routes) {
+        return rejects(R"({"schema":1,"id":"b","name":"Controls","routes":[)" + routes + "]}");
+    };
+    check(rejects_controls(R"({"state":"x","osc":"/x","control":"button"})"), "Unknown control accepted");
+    check(rejects_controls(R"({"state":"osc:/x","osc":"/y","control":"toggle"})"),
+          "External OSC control accepted");
+    check(rejects_controls(R"({"state":"x","face":"JawOpen","control":"toggle"})"), "Ordinary face control accepted");
+    check(rejects_controls(R"({"state":"x","osc":"/x","control":"toggle","options":[{"label":"On","value":1}]})"),
+          "Options accepted on a non-select control");
+    check(rejects_controls(R"({"state":"x","osc":"/x","control":"select"})"), "Missing select options accepted");
+    check(rejects_controls(R"({"state":"x","osc":"/x","control":"select","options":[]})"), "Empty options accepted");
+    check(rejects_controls(R"({"state":"x","osc":"/x","control":"select",
+        "options":[{"label":"A","value":1},{"label":"A","value":2}]})"), "Duplicate option label accepted");
+    check(rejects_controls(R"({"state":"x","osc":"/x","control":"select",
+        "options":[{"label":"A","value":1},{"label":"B","value":1}]})"), "Duplicate option value accepted");
+    check(rejects_controls(R"({"state":"x","osc":"/x","control":"select",
+        "options":[{"label":"A","value":2147483648}]})"), "Out-of-range option accepted");
+    check(rejects_controls(R"({"state":"x","osc":"/x","visible_when":{"state":"missing","equals":true}})"),
+          "Missing condition source accepted");
+    check(rejects_controls(R"({"state":"x","osc":"/x","control":"toggle","visible_when":{"state":"x","equals":true}})"),
+          "Self-referencing condition accepted");
+    check(rejects_controls(R"({"state":"x","osc":"/x","control":"toggle","visible_when":{"state":"y","equals":true}},
+        {"state":"y","osc":"/y","control":"toggle","visible_when":{"state":"x","equals":true}})"),
+          "Cyclic conditions accepted");
+    check(rejects_controls(R"({"state":"x","osc":"/x","control":"toggle"},
+        {"state":"y","osc":"/y","visible_when":{"state":"x","equals":1}})"), "Invalid condition type accepted");
+    check(rejects_controls(R"({"state":"x","osc":"/x","control":"select","options":[{"label":"A","value":1}]},
+        {"state":"y","osc":"/y","visible_when":{"state":"x","equals":2}})"), "Unknown condition option accepted");
+    check(rejects_controls(R"({"state":"x","osc":"/x","control":"toggle"},{"state":"x","osc":"/y"})"),
+          "Incompatible ordinary controls shared a state within one plugin");
+    check(rejects_controls(R"({"state":"x","osc":"/x","control":"slider"},{"state":"x","face":"JawOpen"})"),
+          "Explicit ordinary control shared a state with a face route");
+    check(rejects_controls(R"({"state":"x","osc":"/x","visible_when":{"state":"y","equals":true}},
+        {"state":"y","osc":"/y","control":"toggle"},{"state":"x","face":"JawOpen"})"),
+          "Conditional ordinary control shared a state with a face route");
 }
 } // namespace
 
@@ -526,6 +665,8 @@ int main() {
     try {
         routing_and_lifecycle();
         validation();
+        ordinary_osc_controls();
+        shared_osc_control_state();
         face_initials_and_refresh();
         face_input_leases();
         player_parameter_priority();
